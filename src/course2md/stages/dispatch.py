@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
+from ..core.queue import PROTOCOL_CAPABILITY
 from ..frame_selectors.api import DEFAULT_SELECTOR
 from ..storage import canonical_json
 from .options import JobOptions
@@ -27,9 +28,10 @@ def cache_key(stage: str, options: dict[str, Any], inputs: Any) -> str:
 
 
 def requires_for(stage: str, options: JobOptions, inputs: Any = None) -> list[str]:
-    """执行该阶段所需的节点能力，由阶段类声明。"""
+    """执行该阶段所需的节点能力，由阶段类声明；另外要求节点遵循与 Hub 相同的协议版本。"""
     stage_type = STAGE_TYPES.get(stage)
-    return list(stage_type.requires(options, inputs)) if stage_type else []
+    declared = list(stage_type.requires(options, inputs)) if stage_type else []
+    return [*declared, PROTOCOL_CAPABILITY]
 
 
 def output_model(stage: str, options: JobOptions) -> str:

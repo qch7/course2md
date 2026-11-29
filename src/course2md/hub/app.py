@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import mimetypes
+import subprocess
+import sys
 import threading
 import traceback
 import webbrowser
@@ -169,6 +171,17 @@ def create_app(
     return app
 
 
+def _respawn() -> None:
+    """用与当前进程相同的命令行重新启动。在旧进程关闭并释放端口之后调用，新进程不会抢不到端口。
+
+    用户的页面还开着、会自己重新连上，所以新进程不再打开浏览器。"""
+    print("正在重新启动 course2md …")
+    argv = list(sys.orig_argv)
+    if "--no-open" not in argv:
+        argv.append("--no-open")
+    subprocess.Popen(argv)
+
+
 def serve(host: str = "127.0.0.1", port: int = DEFAULT_PORT, open_browser: bool = True) -> None:
     """启动本地应用：任务管理器 + Hub 接口 + 网页。"""
     import uvicorn
@@ -193,6 +206,13 @@ def serve(host: str = "127.0.0.1", port: int = DEFAULT_PORT, open_browser: bool 
     app = create_app(manager, bind_host=host)
     config = uvicorn.Config(app, host=host, port=port, log_level="warning", access_log=False)
     server = uvicorn.Server(config)
+    restarting = threading.Event()
+
+    def request_restart() -> None:
+        restarting.set()
+        server.should_exit = True
+
+    app.state.request_restart = request_restart
 
     def announce() -> None:
         while not server.started and not server.should_exit:
@@ -217,6 +237,9 @@ def serve(host: str = "127.0.0.1", port: int = DEFAULT_PORT, open_browser: bool 
         pass
     finally:
         manager.close()
+    if restarting.is_set():
+        _respawn()
+        return
     if not server.started:
         raise SystemExit(f"端口 {port} 无法监听。换一个端口：--port {port + 1}")
     print("\n已停止")

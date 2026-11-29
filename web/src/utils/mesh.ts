@@ -8,6 +8,7 @@ export const linkStatusLabels: Record<string, string> = {
   connecting: "连接中…",
   reconnecting: "重连中…",
   auth_failed: "令牌失效",
+  version_mismatch: "版本不匹配",
   disconnected: "未连接",
 };
 
@@ -24,7 +25,7 @@ export function linkMeshStatus(status?: string): MeshStatus {
   if (status === "online") return "on";
   if (status === "busy") return "busy";
   if (status === "connecting" || status === "reconnecting") return "warn";
-  if (status === "auth_failed") return "err";
+  if (status === "auth_failed" || status === "version_mismatch") return "err";
   return "off";
 }
 

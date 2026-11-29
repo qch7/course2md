@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from course2md.core import Database, TaskQueue
+from course2md.core.queue import PROTOCOL_CAPABILITY
 from course2md.frames.sampling import Frame
 from course2md.stages.artifacts import FrameSet, Notes, TranscriptFiles
 from course2md.stages.base import StageContext
@@ -33,7 +34,7 @@ def test_missing_screenshot_is_rebuilt_on_reuse_and_restart(tmp_path, monkeypatc
 
     def execute(task_id, *_args):
         assert task_id != old
-        claimed = queue.claim("worker", {"frames"})
+        claimed = queue.claim("worker", {"frames", PROTOCOL_CAPABILITY})
         assert claimed.id == task_id
         frame.write_bytes(b"rebuilt")
         queue.complete(task_id, "worker", encode(output))

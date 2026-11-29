@@ -25,7 +25,7 @@ from ..config import default_worker_dir, env
 from ..core.queue import ClaimedTask
 from ..util.jsonfile import read_json_object, write_json_private
 from .capabilities import detect_capabilities
-from .client import AuthError, HttpTransport, HubError, RemoteWorker
+from .client import AuthError, HttpTransport, HubError, ProtocolMismatch, RemoteWorker
 
 BACKOFF_SECONDS = (2.0, 5.0, 15.0, 30.0)
 HEARTBEAT_INTERVAL = 20.0
@@ -338,6 +338,15 @@ class _HubLinkSession:
                 self.last_error = str(exc)
                 self.retry_at = None
             self._log(f"鉴权失败：{exc}")
+            return None, backoff_idx
+        except ProtocolMismatch as exc:
+            # 重试没有意义：版本不升级就一直不一致。停下并把原因放在界面上
+            with self._lock:
+                self._worker = None
+                self.status = "version_mismatch"
+                self.last_error = str(exc)
+                self.retry_at = None
+            self._log(f"版本不匹配：{exc}")
             return None, backoff_idx
         except (HubError, requests.RequestException, OSError) as exc:
             return False, self._retry(str(exc), backoff_idx)
@@ -737,18 +746,32 @@ class HubLinkManager:
                 session.capabilities = sorted(session._compute_capabilities())
         return session.snapshot()
 
+    def _connectable(self, link_id: str) -> tuple[HubLinkConfig, _HubLinkSession]:
+        cfg = self._configs.get(link_id)
+        session = self._sessions.get(link_id)
+        if cfg is None or session is None:
+            raise KeyError(link_id)
+        if self._is_self_url(cfg.hub_url):
+            raise ValueError("不能连接到本机自身地址")
+        if not cfg.token.strip():
+            raise ValueError("缺少节点令牌，请先编辑并填写令牌")
+        return cfg, session
+
     def connect(self, link_id: str) -> dict[str, Any]:
         with self._lock:
-            cfg = self._configs.get(link_id)
-            session = self._sessions.get(link_id)
-            if cfg is None or session is None:
-                raise KeyError(link_id)
-            if self._is_self_url(cfg.hub_url):
-                raise ValueError("不能连接到本机自身地址")
-            if not cfg.token.strip():
-                raise ValueError("缺少节点令牌，请先编辑并填写令牌")
+            cfg, session = self._connectable(link_id)
             cfg.auto_connect = True
             self._save()
+        session.start()
+        return session.snapshot()
+
+    def restart(self, link_id: str) -> dict[str, Any]:
+        """断开后立即重新连接：重新检测本机能力并向 Hub 重新登记，正在执行的阶段交还队列。"""
+        with self._lock:
+            cfg, session = self._connectable(link_id)
+            cfg.auto_connect = True
+            self._save()
+        session.stop()
         session.start()
         return session.snapshot()
 

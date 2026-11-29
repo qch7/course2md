@@ -80,6 +80,10 @@ class RerunRequest(_Body):
     until: str | None = Field(None, description="运行到哪个阶段为止（含该阶段）；默认跑到整理")
 
 
+class RestartRequest(_Body):
+    force: bool = Field(False, description="有任务正在运行时仍然重启（会中断它们，重启后自动接续）")
+
+
 class StorageCleanupRequest(_Body):
     job_ids: list[str] = Field(default_factory=list, description="要清理的课次任务编号")
     kinds: list[str] = Field(default_factory=list, description="要清理的产物类型：video、audio、frames")

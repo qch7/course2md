@@ -89,6 +89,14 @@ def connect_hub_link(manager: JobManager, link_id: str, user: User = LOCAL_USER)
         raise NotFound("外部 Hub 连接不存在") from exc
 
 
+def restart_hub_link(manager: JobManager, link_id: str, user: User = LOCAL_USER) -> dict[str, Any]:
+    links = _require_hub_links(manager, user)
+    try:
+        return {"link": links.restart(link_id)}
+    except KeyError as exc:
+        raise NotFound("外部 Hub 连接不存在") from exc
+
+
 def disconnect_hub_link(manager: JobManager, link_id: str, user: User = LOCAL_USER) -> dict[str, Any]:
     links = _require_hub_links(manager, user)
     try:

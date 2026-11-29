@@ -19,7 +19,7 @@ from urllib.parse import urljoin
 import requests
 
 from ..config import default_worker_cache_days
-from ..core.queue import ClaimedTask, LeaseLost
+from ..core.queue import NODE_PROTOCOL, ClaimedTask, LeaseLost
 from ..storage import file_digest
 from ..util.job_refs import LOCAL_ONLY_DIRS, SCHEME, from_job_refs, job_refs, resolve_relative, to_job_refs
 from .runner import WorkerRunner
@@ -27,6 +27,21 @@ from .runner import WorkerRunner
 
 class HubError(RuntimeError):
     pass
+
+
+class ProtocolMismatch(HubError):
+    """节点与 Hub 的阶段约定版本不一致：继续连接只会领到处理不了的任务，应停下并提示升级。"""
+
+
+def mismatch_message(hub_protocol: int) -> str:
+    if hub_protocol > NODE_PROTOCOL:
+        return (
+            f"本机的 course2md 版本过旧（节点协议 {NODE_PROTOCOL}，Hub 为 {hub_protocol}）。"
+            "请更新本机代码并重启本应用或节点后再连接"
+        )
+    return (
+        f"Hub 的版本过旧（Hub 协议 {hub_protocol}，本机为 {NODE_PROTOCOL}）。请先升级 Hub，或换用与 Hub 匹配的节点版本"
+    )
 
 
 class AuthError(HubError):
@@ -40,6 +55,7 @@ class HttpTransport:
         self.session.headers["Authorization"] = f"Bearer {token}"
         self.timeout = timeout
         self.worker_id = ""
+        self.hub_protocol = 0
 
     def _url(self, path: str) -> str:
         return urljoin(self.base, "api/v1/worker/" + path.lstrip("/"))
@@ -60,6 +76,7 @@ class HttpTransport:
             "POST", "register", json={"name": name, "capabilities": sorted(capabilities), "version": version}
         )
         self.worker_id = data["worker_id"]
+        self.hub_protocol = int(data.get("protocol") or 1)  # 旧 Hub 不返回：按 1 计
 
     def touch_worker(self, worker_id: str) -> None:
         self._call("POST", "heartbeat")
@@ -209,6 +226,16 @@ class RemoteWorker(WorkerRunner):
     def register(self) -> None:
         super().register()
         self.worker_id = self.http.worker_id
+        if self.http.hub_protocol != NODE_PROTOCOL:
+            self._leave_quietly()
+            raise ProtocolMismatch(mismatch_message(self.http.hub_protocol))
+
+    def _leave_quietly(self) -> None:
+        """版本不一致时立刻下线，别让 Hub 以为这个节点可用。"""
+        try:
+            self.http.leave(self.worker_id)
+        except Exception:  # noqa: BLE001  下线通知失败时依靠 Hub 心跳超时
+            pass
 
     def job_dir(self, task: ClaimedTask) -> Path:
         return self.work_dir / task.job_id
@@ -342,4 +369,12 @@ class RemoteWorker(WorkerRunner):
         return files
 
 
-__all__ = ["SCHEME", "AuthError", "HttpTransport", "HubError", "RemoteWorker"]
+__all__ = [
+    "SCHEME",
+    "AuthError",
+    "HttpTransport",
+    "HubError",
+    "ProtocolMismatch",
+    "RemoteWorker",
+    "mismatch_message",
+]

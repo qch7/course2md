@@ -2644,6 +2644,39 @@
         "title": "ResolverInfo",
         "type": "object"
       },
+      "RestartRequest": {
+        "additionalProperties": true,
+        "properties": {
+          "force": {
+            "default": false,
+            "description": "有任务正在运行时仍然重启（会中断它们，重启后自动接续）",
+            "title": "Force",
+            "type": "boolean"
+          }
+        },
+        "title": "RestartRequest",
+        "type": "object"
+      },
+      "RestartResponse": {
+        "additionalProperties": true,
+        "properties": {
+          "busy": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "default": {},
+            "title": "Busy",
+            "type": "object"
+          },
+          "ok": {
+            "default": true,
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "title": "RestartResponse",
+        "type": "object"
+      },
       "Session": {
         "additionalProperties": true,
         "properties": {
@@ -3965,10 +3998,20 @@
             "title": "Capabilities",
             "type": "array"
           },
+          "compatible": {
+            "default": true,
+            "title": "Compatible",
+            "type": "boolean"
+          },
           "disabled": {
             "default": false,
             "title": "Disabled",
             "type": "boolean"
+          },
+          "hub_protocol": {
+            "default": 0,
+            "title": "Hub Protocol",
+            "type": "integer"
           },
           "id": {
             "title": "Id",
@@ -4004,6 +4047,11 @@
               }
             ],
             "title": "Owner Id"
+          },
+          "protocol": {
+            "default": 1,
+            "title": "Protocol",
+            "type": "integer"
           },
           "version": {
             "default": "",
@@ -4892,6 +4940,48 @@
           }
         },
         "summary": "断开指定的远程 Hub",
+        "tags": [
+          "计算服务"
+        ]
+      }
+    },
+    "/api/v1/hub-links/{link_id}/restart": {
+      "post": {
+        "operationId": "restart_hub_link_api_v1_hub_links__link_id__restart_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "link_id",
+            "required": true,
+            "schema": {
+              "title": "Link Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubLinkResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "重新连接远程 Hub（重新检测能力并登记）",
         "tags": [
           "计算服务"
         ]
@@ -5804,6 +5894,48 @@
         ]
       }
     },
+    "/api/v1/local-nodes/{node_id}/restart": {
+      "post": {
+        "operationId": "restart_local_node_api_v1_local_nodes__node_id__restart_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "node_id",
+            "required": true,
+            "schema": {
+              "title": "Node Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalNodeResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "重启本机节点（重新检测能力并登记）",
+        "tags": [
+          "计算服务"
+        ]
+      }
+    },
     "/api/v1/plugins": {
       "get": {
         "operationId": "list_plugins_api_v1_plugins_get",
@@ -6062,6 +6194,47 @@
         "summary": "清理所选课次的视频、截图或中间音频（保留转写与笔记）",
         "tags": [
           "存储"
+        ]
+      }
+    },
+    "/api/v1/system/restart": {
+      "post": {
+        "operationId": "restart_system_api_v1_system_restart_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RestartRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestartResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "重启本地应用（重新加载已更新的代码；服务器形态不支持）",
+        "tags": [
+          "配置"
         ]
       }
     },

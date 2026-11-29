@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 from ..access import Forbidden, NotFound, server_mode
+from .app_restart import restart_app
 from .common import IMAGE_SUFFIXES, get_course, get_job, has_local_node, job_file, output_root, request_cancel, visible
 from .course_transfer import (
     create_transfer_peer,
@@ -33,6 +34,7 @@ from .hub_links import (
     delete_hub_link,
     disconnect_hub_link,
     list_hub_links,
+    restart_hub_link,
     update_hub_link,
 )
 from .jobs import (
@@ -49,6 +51,7 @@ from .local_nodes import (
     create_local_node,
     delete_local_node,
     list_local_nodes,
+    restart_local_node,
     update_local_node,
 )
 from .server_config import (
@@ -139,6 +142,9 @@ __all__ = [
     "rerun_job",
     "resolve_frame_selector",
     "resolve_source",
+    "restart_app",
+    "restart_hub_link",
+    "restart_local_node",
     "restore_note_version",
     "restore_trash",
     "send_message",

@@ -67,6 +67,16 @@ def connect_hub_link(link_id: str, request: Request, user: CurrentUser) -> dict[
 
 
 @router.post(
+    "/hub-links/{link_id}/restart",
+    tags=["计算服务"],
+    summary="重新连接远程 Hub（重新检测能力并登记）",
+    response_model=r.HubLinkResponse,
+)
+def restart_hub_link(link_id: str, request: Request, user: CurrentUser) -> dict[str, Any]:
+    return service.restart_hub_link(get_manager(request), link_id, user)
+
+
+@router.post(
     "/hub-links/{link_id}/disconnect",
     tags=["计算服务"],
     summary="断开指定的远程 Hub",
@@ -101,6 +111,16 @@ def update_local_node(
     node_id: str, body: LocalNodeUpdateRequest, request: Request, user: CurrentUser
 ) -> dict[str, Any]:
     return service.update_local_node(get_manager(request), node_id, body.payload(), user)
+
+
+@router.post(
+    "/local-nodes/{node_id}/restart",
+    tags=["计算服务"],
+    summary="重启本机节点（重新检测能力并登记）",
+    response_model=r.LocalNodeResponse,
+)
+def restart_local_node(node_id: str, request: Request, user: CurrentUser) -> dict[str, Any]:
+    return service.restart_local_node(get_manager(request), node_id, user)
 
 
 @router.delete("/local-nodes/{node_id}", tags=["计算服务"], summary="删除本机节点（内置节点除外）", response_model=r.Ok)

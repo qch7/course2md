@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
+from course2md.core.queue import PROTOCOL_CAPABILITY
 from course2md.hub.app import create_app
 from course2md.jobs import manager as server
 from server_helpers import (
@@ -51,7 +52,8 @@ def test_create_node_with_a_capability_subset_registers_it_in_the_queue(client):
     assert not node["builtin"] and node["id"].startswith("local-")
     registered = _worker(client, node["id"])
     assert registered["online"] and registered["kind"] == "builtin" and registered["name"] == "只做画面"
-    assert registered["capabilities"] == ["frame-selector:general", "hub"]
+    # 协议版本是节点自带的能力：不出现在可勾选的能力里，但登记到队列时一并带上
+    assert registered["capabilities"] == ["frame-selector:general", "hub", PROTOCOL_CAPABILITY]
 
 
 def test_create_node_rejects_unknown_empty_and_duplicate_choices(client):
@@ -69,7 +71,7 @@ def test_update_changes_capabilities_name_and_enabled_state(client):
 
     updated = client.patch(f"/api/v1/local-nodes/{node_id}", json={"capabilities": ["frame-selector:general"]})
     assert updated.json()["node"]["capabilities"] == ["frame-selector:general"]
-    assert _worker(client, node_id)["capabilities"] == ["frame-selector:general"]
+    assert _worker(client, node_id)["capabilities"] == ["frame-selector:general", PROTOCOL_CAPABILITY]
 
     renamed = client.patch(f"/api/v1/local-nodes/{node_id}", json={"name": "节点乙"}).json()["node"]
     assert renamed["name"] == "节点乙" and renamed["online"]
@@ -155,3 +157,29 @@ def test_only_admins_manage_local_nodes_on_a_server(hub):  # noqa: F811
     assert alice.post("/api/v1/auth/login", json={"username": "alice", "password": "password-123"}).status_code == 200
     assert alice.get("/api/v1/local-nodes").json()["can_manage"] is False
     assert alice.post("/api/v1/local-nodes", json={"name": "x", "auto": True}).status_code == 403
+
+
+def test_restarting_a_local_node_registers_it_again(client, local_manager):
+    node_id = client.post("/api/v1/local-nodes", json={"name": "节点甲", "capabilities": ["hub"]}).json()["node"]["id"]
+    first = local_manager.local_nodes.runner(node_id)
+    response = client.post(f"/api/v1/local-nodes/{node_id}/restart", json={})
+    assert response.status_code == 200, response.text
+    node = response.json()["node"]
+    assert node["online"] and not node["busy"]
+    second = local_manager.local_nodes.runner(node_id)
+    assert second is not None and second is not first  # 换了一个全新的运行实例
+    assert _worker(client, node_id)["online"]
+
+
+def test_a_disabled_or_missing_local_node_cannot_be_restarted(client):
+    node_id = client.post("/api/v1/local-nodes", json={"name": "节点乙", "capabilities": ["hub"]}).json()["node"]["id"]
+    client.patch(f"/api/v1/local-nodes/{node_id}", json={"enabled": False})
+    response = client.post(f"/api/v1/local-nodes/{node_id}/restart", json={})
+    assert response.status_code == 400 and "停用" in response.json()["error"]
+    assert client.post("/api/v1/local-nodes/missing/restart", json={}).status_code == 404
+
+
+def test_a_pure_hub_has_no_local_nodes_to_restart(hub):  # noqa: F811
+    admin = hub.client()
+    register_first_admin(admin, "teacher")
+    assert admin.post("/api/v1/local-nodes/builtin/restart", json={}).status_code == 404

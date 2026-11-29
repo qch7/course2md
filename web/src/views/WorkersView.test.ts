@@ -19,6 +19,9 @@ function worker(overrides: Partial<Worker>): Worker {
     owner_id: null,
     last_seen: 0,
     version: "",
+    protocol: 2,
+    compatible: true,
+    hub_protocol: 2,
     ...overrides,
   };
 }
