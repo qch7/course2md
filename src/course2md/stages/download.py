@@ -19,7 +19,7 @@ from ..resolvers.base import MediaRef
 from ..storage import canonical_json
 from ..util.text import ensure_dir, safe_name
 from .artifacts import MediaFile, MediaOutput
-from .base import BaseStage, StageContext
+from .base import ArtifactRef, BaseStage, StageContext
 
 if TYPE_CHECKING:
     from .options import JobOptions
@@ -54,6 +54,15 @@ class DownloadStage(BaseStage[None, list[MediaFile]]):
             return []
         # 本地文件只存在于 Hub 所在电脑，由内置节点处理
         return ["resolver:local", "hub"] if name == "local" else [f"resolver:{name}"]
+
+    @classmethod
+    def summarize(cls, output: list[MediaFile]) -> str:
+        remote = sum(1 for item in output if item.remote)
+        return f"{len(output)} 路机位" + (f"，下载 {remote} 个视频" if remote else "（本地文件，未复制）")
+
+    @classmethod
+    def artifacts(cls, output: list[MediaFile]) -> list[ArtifactRef]:
+        return [ArtifactRef(item.name, "video", (item.path,)) for item in output]
 
     @classmethod
     def legacy_cache_key(cls, options: dict[str, Any]) -> str | None:

@@ -45,6 +45,13 @@ class MediaStage(BaseStage[list[MediaFile], MediaOutput]):
         return ["asr", "hub"] if inputs and needs_hub(inputs) else ["asr"]
 
     @classmethod
+    def summarize(cls, output: MediaOutput) -> str:
+        segments = sum(len(item.segments) for item in output.transcripts)
+        text = f"已转写 {len(output.transcripts)} 路，共 {segments} 段"
+        skipped = len(output.files) - len(output.transcripts)
+        return text + (f"，{skipped} 路音频过短已跳过" if skipped > 0 else "")
+
+    @classmethod
     def legacy_cache_key(cls, options: dict[str, Any]) -> str | None:
         return legacy_media_key(options)
 

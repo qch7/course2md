@@ -26,6 +26,10 @@ class ProofreadStage(BaseStage[list[Transcript], list[Transcript]]):
     def model(cls, options: JobOptions) -> str:
         return options.llm.model
 
+    @classmethod
+    def summarize(cls, output: list[Transcript]) -> str:
+        return f"校对改动 {sum(item.corrected for item in output)} 处"
+
     def run(self, ctx: StageContext, inputs: list[Transcript]) -> list[Transcript]:
         # refine 包把同名函数导出为 refine.proofread，这里需要的是模块本身。
         proofread_mod = import_module("course2md.refine.proofread")

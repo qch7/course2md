@@ -198,6 +198,16 @@ class TaskProgress(_Model):
     seq: int = 0
 
 
+class TaskArtifact(_Model):
+    label: str = ""
+    kind: str = ""
+    count: int = 1
+    size: int = 0
+    exists: bool = False
+    rel: str | None = None
+    location: str = "hub"
+
+
 class Task(_Model):
     id: str
     job_id: str = ""
@@ -212,6 +222,8 @@ class Task(_Model):
     worker_id: str | None = None
     attempts: int = 0
     progress: TaskProgress = TaskProgress()
+    summary: str = ""
+    artifacts: list[TaskArtifact] = []
     created_at: float = 0.0
     started_at: float | None = None
     finished_at: float | None = None

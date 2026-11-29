@@ -13,6 +13,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, Protocol, TypeVar
 
 if TYPE_CHECKING:
@@ -52,6 +53,19 @@ class StageContext:
         self.warnings.append(message)
 
 
+@dataclass(frozen=True)
+class ArtifactRef:
+    """阶段产出的一份文件或一组文件，用来在界面上列出中间产物。
+
+    kind 取 video、frames、transcript、index、notes、workspace 之一；paths 可以是文件，也可以是目录
+    （目录按其中全部文件计大小）。大小与是否仍然存在由 Hub 按任务目录实时统计，不写进阶段输出。
+    """
+
+    label: str
+    kind: str
+    paths: tuple[Path, ...]
+
+
 class Stage(Protocol):
     """执行器眼中的阶段：有名字、能运行。调度信息见 :class:`BaseStage`。"""
 
@@ -70,6 +84,7 @@ class BaseStage(Generic[In, Out]):
     pinned_to_anchor 必须在媒体节点上运行（需要读取原视频）；节点离线时按
                      :meth:`fallback_requires` 交给其它节点
     hub_only         轻量的落盘/物化阶段，由 Hub 直接在本机输出目录执行，不经节点队列领取
+    summarize        输出的一句话摘要；artifacts 列出输出里的中间产物，供阶段页展示与存储管理
     """
 
     name: ClassVar[str]
@@ -102,6 +117,16 @@ class BaseStage(Generic[In, Out]):
     def model(cls, options: JobOptions) -> str:
         """记录在产物上的生成模型，空串表示不涉及模型。"""
         return ""
+
+    @classmethod
+    def summarize(cls, output: Out) -> str:
+        """阶段输出的一句话摘要，显示在阶段记录里；空串表示没有可说的。"""
+        return ""
+
+    @classmethod
+    def artifacts(cls, output: Out) -> list[ArtifactRef]:
+        """阶段输出里需要列给用户的中间产物（视频、截图、转写文件、笔记等）。"""
+        return []
 
     @classmethod
     def legacy_cache_key(cls, options: dict[str, Any]) -> str | None:

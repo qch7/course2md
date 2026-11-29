@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, ClassVar
 from ..util.job_refs import to_job_refs
 from ..util.text import ensure_dir
 from .artifacts import Notes, OrganizeInput
-from .base import BaseStage, StageContext, agent_model, agent_requires
+from .base import ArtifactRef, BaseStage, StageContext, agent_model, agent_requires
 
 if TYPE_CHECKING:
     from .options import JobOptions
@@ -33,6 +33,20 @@ class OrganizeStage(BaseStage[OrganizeInput, Notes]):
     @classmethod
     def model(cls, options: JobOptions) -> str:
         return agent_model(options)
+
+    @classmethod
+    def summarize(cls, output: Notes) -> str:
+        return "已生成详细版与缩略版笔记"
+
+    @classmethod
+    def artifacts(cls, output: Notes) -> list[ArtifactRef]:
+        refs = [
+            ArtifactRef("详细版笔记", "notes", (output.detailed,)),
+            ArtifactRef("缩略版笔记", "notes", (output.brief,)),
+        ]
+        if output.workspace is not None:
+            refs.append(ArtifactRef("整理工作区", "workspace", (output.workspace,)))
+        return refs
 
     def run(self, ctx: StageContext, inputs: OrganizeInput) -> Notes:
         from ..refine import lesson
