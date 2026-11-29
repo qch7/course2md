@@ -16,6 +16,7 @@ from course2md.refine.lesson import NotePair
 from course2md.resolvers.base import MediaRef
 from course2md.stages import download as download_stage
 from course2md.stages import media as media_stage
+from course2md.storage import file_digest
 from course2md.util.job_refs import from_job_refs, to_job_refs
 from course2md.worker.client import HttpTransport, HubError, RemoteWorker
 from live_server import LiveServer
@@ -139,6 +140,8 @@ def test_remote_node_transcribes_and_files_return_to_hub(deployment):
     assert "节点上转写" in (hub_job / "lecture.srt").read_text(encoding="utf-8")
     # 下载的视频由 Hub 保存，节点上的副本是临时的
     assert (hub_job / "media" / "lecture.mp4").read_bytes() == b"video"
+    # 小文件的上传副本留给定时回收；视频这类大文件发布后立即删除，不在对象库里再占一份
+    assert deployment.manager.queue.store.exists(file_digest(hub_job / "media" / "lecture.mp4"))
     node_job = deployment.node_dir / job["id"]
     assert not (node_job / "media").exists()
     assert all(str(path).startswith(str(node_job)) for path in deployment.seen["frames"])
@@ -262,3 +265,46 @@ def test_followup_runs_on_another_node_with_current_workspace(deployment, tmp_pa
         assert job.result.detailed_notes.read_text(encoding="utf-8") == "# 第二个节点更新\n"
     finally:
         second.stop()
+
+
+def test_large_uploads_are_dropped_from_the_object_store_once_published(deployment, monkeypatch, tmp_path):
+    from course2md.hub.api import worker as hub_worker
+
+    monkeypatch.setattr(hub_worker, "BLOB_DROP_MIN_BYTES", 4)  # 测试里的"视频"只有几个字节
+    response = requests.post(
+        f"{deployment.base}/api/v1/jobs",
+        timeout=10,
+        json={"source": "fake://course/1", "agent": "none", "proofread": False, "frames": False, "delete_video": False},
+    )
+    job = _wait(deployment.base, response.json()["id"])
+    assert job["status"] == "done", job["error"]
+    video = next(deployment.hub_dir.rglob("lecture.mp4"))
+    assert video.read_bytes() == b"video"
+    assert not deployment.manager.queue.store.exists(file_digest(video))
+
+
+def test_complete_retries_after_another_task_removed_the_same_blob(deployment, tmp_path):
+    """两个任务上传了相同内容，先发布的那个删掉了对象库副本：后提交的节点重新上传后仍能成功。"""
+    node = deployment.node
+    root = tmp_path / "job"
+    root.mkdir()
+    (root / "a.bin").write_bytes(b"shared-content")
+    node._before["t"] = {}
+    uploads, attempts = [], []
+    node.http.upload = lambda path, digest: uploads.append(digest)
+
+    def complete(task_id, worker_id, output, warnings, model, files):
+        attempts.append(files)
+        if len(attempts) == 1:
+            raise HubError("Hub 返回 400：文件 a.bin 尚未上传")
+        return "result"
+
+    assert node._complete_with_retry(complete, "t", root, "w", {}, [], "") == "result"
+    assert len(attempts) == 2 and len(uploads) == 2  # 第二次重新上传了
+    attempts.clear()
+
+    def broken(task_id, worker_id, output, warnings, model, files):
+        raise HubError("Hub 返回 500：别的错误")
+
+    with pytest.raises(HubError, match="别的错误"):
+        node._complete_with_retry(broken, "t", root, "w", {}, [], "")
