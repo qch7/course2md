@@ -74,6 +74,10 @@ def test_hub_object_gc_keeps_referenced_and_fresh_objects_and_prunes_stale(tmp_p
 def test_head_blob_touches_mtime_to_protect_inflight_upload(tmp_path):
     manager = JobManager(tmp_path / "workspace.sqlite3", builtin_worker=False)
     try:
+        # 管理器启动时清理线程会立刻回收一次对象库：先让它退出，否则它可能恰好落在"把对象改成两小时前"
+        # 与"HEAD 刷新修改时间"之间，把对象误删（覆盖率追踪拖慢调度时容易撞上）
+        manager._closing.set()
+        manager.trash._janitor.join(timeout=10)
         _wid, token = manager.queue.create_worker_token("node-1")
         digest = manager.queue.store.put_bytes(b"reused-frame-bytes")
         old_ts = time.time() - 7200

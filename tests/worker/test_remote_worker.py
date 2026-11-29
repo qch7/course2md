@@ -291,7 +291,7 @@ def test_complete_retries_after_another_task_removed_the_same_blob(deployment, t
     (root / "a.bin").write_bytes(b"shared-content")
     node._before["t"] = {}
     uploads, attempts = [], []
-    node.http.upload = lambda path, digest: uploads.append(digest)
+    node.http.upload = lambda path, digest, progress=None: uploads.append(digest)
 
     def complete(task_id, worker_id, output, warnings, model, files):
         attempts.append(files)
@@ -308,3 +308,21 @@ def test_complete_retries_after_another_task_removed_the_same_blob(deployment, t
 
     with pytest.raises(HubError, match="别的错误"):
         node._complete_with_retry(broken, "t", root, "w", {}, [], "")
+
+
+def test_a_downloaded_video_reaches_the_hub_in_parts_when_it_is_large(deployment, monkeypatch):
+    """真实任务里视频走分块上传：Hub 上的文件与节点下载的完全一致，暂存分块不留残渣。"""
+    from course2md.worker import client as worker_client
+
+    monkeypatch.setattr(worker_client, "UPLOAD_CHUNK_BYTES", 2)  # 测试里的"视频"只有几个字节
+    response = requests.post(
+        f"{deployment.base}/api/v1/jobs",
+        timeout=10,
+        json={"source": "fake://course/1", "agent": "none", "proofread": False, "frames": False, "delete_video": False},
+    )
+    job = _wait(deployment.base, response.json()["id"])
+    assert job["status"] == "done", job["error"]
+    video = next(deployment.hub_dir.rglob("lecture.mp4"))
+    assert video.read_bytes() == b"video"
+    store = deployment.manager.queue.store
+    assert not (store.root / ".uploads").exists() or not any((store.root / ".uploads").iterdir())

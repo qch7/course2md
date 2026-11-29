@@ -21,6 +21,9 @@ from ...util.job_refs import LOCAL_ONLY_DIRS, from_job_refs, job_refs, resolve_r
 
 router = APIRouter(prefix="/worker", tags=["计算节点"])
 MAX_BLOB_BYTES = 2 * 1024 * 1024 * 1024
+# 单个分块的上限。节点每块只传 32 MB 左右，远低于 Cloudflare 等代理对单个请求体的限制（免费版 100 MB）
+MAX_PART_BYTES = 64 * 1024 * 1024
+MAX_PARTS = MAX_BLOB_BYTES // (1024 * 1024)
 
 
 class Unauthorized(HTTPException):
@@ -226,6 +229,75 @@ async def upload_blob(digest: str, request: Request, worker=Depends(current_work
         actual = store.put_stream(buffer)
     if actual != digest:
         raise HTTPException(status_code=400, detail="文件内容与摘要不符")
+    return {"digest": actual}
+
+
+class AssembleBody(BaseModel):
+    parts: int = Field(..., ge=1, le=MAX_PARTS)
+
+
+def _chunk_store(request: Request) -> Any:
+    store = _queue(request).store
+    if not hasattr(store, "put_part"):
+        raise HTTPException(status_code=404, detail="当前存储不支持分块上传")
+    return store
+
+
+@router.get("/blobs/{digest}/parts", summary="已收到的分块，用于断点续传")
+def blob_parts(digest: str, request: Request, worker=Depends(current_worker)) -> dict[str, Any]:
+    store = _chunk_store(request)
+    try:
+        parts = store.list_parts(digest)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    return {"parts": {str(index): size for index, size in sorted(parts.items())}}
+
+
+@router.put("/blobs/{digest}/parts/{index}", summary="上传一个分块（可带 X-Content-SHA256 校验）")
+async def upload_part(
+    digest: str,
+    index: int,
+    request: Request,
+    worker=Depends(current_worker),
+    x_content_sha256: str | None = Header(None),
+) -> dict[str, Any]:
+    store = _chunk_store(request)
+    if not 0 <= index < MAX_PARTS:
+        raise HTTPException(status_code=400, detail="分块编号超出范围")
+    received = 0
+    with tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024) as buffer:
+        async for chunk in request.stream():
+            received += len(chunk)
+            if received > MAX_PART_BYTES:
+                raise HTTPException(status_code=413, detail="分块过大")
+            buffer.write(chunk)
+        buffer.seek(0)
+        try:
+            size = store.put_part(digest, index, buffer, x_content_sha256)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+    return {"index": index, "size": size}
+
+
+@router.post("/blobs/{digest}/assemble", summary="把已上传的分块拼成完整文件并校验摘要")
+def assemble_blob(digest: str, body: AssembleBody, request: Request, worker=Depends(current_worker)) -> dict[str, Any]:
+    from ...storage import MissingParts
+
+    store = _chunk_store(request)
+    try:
+        if store.exists(digest):  # 另一个任务已经传完同一份内容
+            store.touch(digest)
+            return {"digest": digest}
+        sizes = store.list_parts(digest)
+        if sum(sizes.get(index, 0) for index in range(body.parts)) > MAX_BLOB_BYTES:
+            raise HTTPException(status_code=413, detail="文件过大")
+        actual = store.assemble(digest, body.parts)
+    except MissingParts as exc:
+        raise HTTPException(status_code=409, detail=f"分块不全，请补传：{exc.missing[:20]}") from None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    if actual != digest:
+        raise HTTPException(status_code=400, detail="文件内容与摘要不符，已丢弃分块，请重新上传")
     return {"digest": actual}
 
 
