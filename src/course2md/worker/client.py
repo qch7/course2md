@@ -30,6 +30,8 @@ UPLOAD_CHUNK_BYTES = 32 * 1024 * 1024
 UPLOAD_PART_ATTEMPTS = 3
 PART_TIMEOUT = 300
 ASSEMBLE_TIMEOUT = 600  # Hub 拼接并校验整个文件，几百 MB 需要数秒到数十秒
+# 阶段没有成功提交时保留的目录：下载好的视频（含没下完的 .part，可续传）
+RETRY_KEEP_DIRS = ("media",)
 UPLOAD_PROGRESS_FRACTION = 0.3  # 上传主要发生在下载阶段之后，沿用下载阶段结束时的总进度
 
 # 上传进度回调：(已上传字节, 总字节)
@@ -309,13 +311,17 @@ class RemoteWorker(WorkerRunner):
     def prepare(self, task: ClaimedTask, payload: dict[str, Any]) -> dict[str, Any]:
         root = self.job_dir(task)
         root.mkdir(parents=True, exist_ok=True)
+        fetched: dict[str, str] = {}
         for relative in payload.get("input_files", sorted(set(job_refs(payload["inputs"])))):
             target = resolve_relative(root, relative)
             if Path(relative).parts[0] in LOCAL_ONLY_DIRS:
                 continue
             if not self.http.download(task.id, relative, target):
                 raise HubError(f"Hub 缺少输入文件：{relative}，请重新运行前置阶段")
-        self._before[task.id] = self._files(root)
+            fetched[relative] = file_digest(target)
+        # 只有真正从 Hub 取回的输入才算"没变化就不必回传"。任务目录里遗留的文件（例如上次失败后保留的视频）
+        # 不是 Hub 给的输入，阶段结束时要当作输出上传，否则 Hub 永远收不到它
+        self._before[task.id] = fetched
         local = from_job_refs(payload, root)
         local["options"]["out_dir"] = str(root)
         return local
@@ -329,8 +335,13 @@ class RemoteWorker(WorkerRunner):
         original = self.http.complete
         self._active_job_id = task.job_id
 
+        committed = False
+
         def complete(task_id: str, worker_id: str, output: Any, warnings=None, model: str = "") -> str:
-            return self._complete_with_retry(original, task_id, root, worker_id, output, warnings, model)
+            nonlocal committed
+            result = self._complete_with_retry(original, task_id, root, worker_id, output, warnings, model)
+            committed = True
+            return result
 
         self.transport.complete = complete  # type: ignore[method-assign]
         try:
@@ -338,7 +349,9 @@ class RemoteWorker(WorkerRunner):
         finally:
             self.transport.complete = original  # type: ignore[method-assign]
             self._before.pop(task.id, None)
-            self._cleanup_temp(root)
+            # 阶段没有成功提交（失败、取消、停机、上传中断）时，下载好的视频是节点上唯一的副本：
+            # 留着，重试才不必把几百 MB 重新下载一遍；超过保留期的由 prune_cache 回收
+            self._cleanup_temp(root, keep=() if committed else RETRY_KEEP_DIRS)
             self._active_job_id = None
 
     def _complete_with_retry(
@@ -373,12 +386,13 @@ class RemoteWorker(WorkerRunner):
             return complete(task_id, worker_id, refs, warnings, model, files=self.upload_outputs(task_id, root, report))
 
     @staticmethod
-    def _cleanup_temp(root: Path) -> None:
-        """清理阶段临时工作文件（下载的输入与已回传的输出），仅保留 audio/ 等只在节点本地使用的目录。"""
+    def _cleanup_temp(root: Path, keep: tuple[str, ...] = ()) -> None:
+        """清理阶段临时工作文件（下载的输入与已回传的输出），保留 audio/ 等只在节点本地使用的目录与 keep 指定的目录。"""
         if not root.is_dir():
             return
+        preserved = (*LOCAL_ONLY_DIRS, *keep)
         for entry in list(root.iterdir()):
-            if entry.name in LOCAL_ONLY_DIRS:
+            if entry.name in preserved:
                 if entry.is_dir():
                     try:
                         entry.rmdir()  # 为空时顺带移除

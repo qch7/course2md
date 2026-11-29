@@ -326,3 +326,55 @@ def test_a_downloaded_video_reaches_the_hub_in_parts_when_it_is_large(deployment
     assert video.read_bytes() == b"video"
     store = deployment.manager.queue.store
     assert not (store.root / ".uploads").exists() or not any((store.root / ".uploads").iterdir())
+
+
+def test_a_failed_upload_keeps_the_video_on_the_node_so_a_retry_does_not_download_it_again(deployment, monkeypatch):
+    """上传失败时节点上的视频是唯一的副本：必须留着，重新运行时直接复用而不是再下载几百 MB。"""
+    fetched = []
+    real_download = download_stage.download
+    monkeypatch.setattr(
+        download_stage,
+        "download",
+        lambda ref, dest, **kwargs: (fetched.append(dest), real_download(ref, dest, **kwargs))[1],
+    )
+    real_upload, state = HttpTransport.upload, {"fail": True}
+
+    def flaky(self, path, digest, progress=None):
+        if state["fail"] and path.name == "lecture.mp4":
+            state["fail"] = False
+            raise HubError("上传中断")
+        return real_upload(self, path, digest, progress)
+
+    monkeypatch.setattr(HttpTransport, "upload", flaky)
+
+    response = requests.post(
+        f"{deployment.base}/api/v1/jobs",
+        timeout=10,
+        json={"source": "fake://course/1", "agent": "none", "proofread": False, "frames": False, "delete_video": False},
+    )
+    job_id = response.json()["id"]
+    failed = _wait(deployment.base, job_id)
+    assert failed["status"] == "failed" and "上传中断" in failed["error"]
+    node_media = deployment.node_dir / job_id / "media"
+    assert (node_media / "lecture.mp4").read_bytes() == b"video"  # 失败后仍在
+
+    rerun = requests.post(f"{deployment.base}/api/v1/jobs/{job_id}/rerun", timeout=10, json={"from_stage": "download"})
+    assert rerun.status_code == 200, rerun.text
+    done = _wait(deployment.base, job_id)
+    assert done["status"] == "done", done["error"]
+    assert len(fetched) == 1  # 只下载过一次：重新运行时发现文件已在，直接跳过
+    assert (next(deployment.hub_dir.rglob("lecture.mp4"))).read_bytes() == b"video"  # 已上传到 Hub
+    assert not node_media.exists()  # 成功提交之后才清理节点上的副本
+
+
+def test_cleanup_keeps_the_requested_directories_and_removes_the_rest(tmp_path):
+    root = tmp_path / "job"
+    for name in ("media", "audio", "frames"):
+        (root / name).mkdir(parents=True)
+        (root / name / "f.bin").write_bytes(b"x")
+    (root / "stray.txt").write_text("x", encoding="utf-8")
+
+    RemoteWorker._cleanup_temp(root, keep=("media",))
+    assert sorted(item.name for item in root.iterdir()) == ["audio", "media"]  # 音频只留在节点本地，视频按 keep 保留
+    RemoteWorker._cleanup_temp(root)
+    assert sorted(item.name for item in root.iterdir()) == ["audio"]
