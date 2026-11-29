@@ -6,9 +6,21 @@ import { client, type Job, unwrap } from "@/api/client";
 import { absorb, isBusy, watchJob } from "@/stores/jobs";
 import { session } from "@/stores/session";
 import { showError, toast } from "@/stores/ui";
-import { agentName, dateTime, duration, stageNames, statusNames } from "@/utils/format";
+import { agentName, dateTime, duration, fileSize, stageNames, statusNames } from "@/utils/format";
 
 const extraStageNames: Record<string, string> = { chat: "对话", cleanup: "清理视频" };
+const artifactKinds: Record<string, string> = {
+  video: "视频",
+  frames: "关键帧",
+  index: "索引",
+  transcript: "转写文件",
+  notes: "笔记",
+  workspace: "工作区",
+};
+
+function fileUrl(rel: string): string {
+  return `/api/v1/jobs/${props.job.id}/file?rel=${encodeURIComponent(rel)}`;
+}
 
 const props = defineProps<{ job: Job }>();
 const busy = computed(() => isBusy(props.job));
@@ -67,20 +79,38 @@ async function rerun(): Promise<void> {
           </tr>
         </thead>
         <tbody>
-          <tr v-for="task in tasks.data.value?.tasks ?? []" :key="task.id">
-            <td>{{ stageNames[task.stage ?? ""] ?? extraStageNames[task.stage ?? ""] ?? task.stage }}</td>
-            <td>
-              <span class="pill" :class="task.status">{{
-                statusNames[task.status ?? ""] ?? task.status
-              }}</span>
-            </td>
-            <td>{{ task.worker_id || "—" }}</td>
-            <td>{{ dateTime(task.started_at) }}</td>
-            <td>{{ duration(task.started_at, task.finished_at) }}</td>
-            <td class="wrap">
-              {{ task.error || task.progress?.message || (task.warnings ?? []).join("；") }}
-            </td>
-          </tr>
+          <template v-for="task in tasks.data.value?.tasks ?? []" :key="task.id">
+            <tr :class="{ 'has-artifacts': task.artifacts?.length }">
+              <td>{{ stageNames[task.stage ?? ""] ?? extraStageNames[task.stage ?? ""] ?? task.stage }}</td>
+              <td>
+                <span class="pill" :class="task.status">{{
+                  statusNames[task.status ?? ""] ?? task.status
+                }}</span>
+              </td>
+              <td>{{ task.worker_id || "—" }}</td>
+              <td>{{ dateTime(task.started_at) }}</td>
+              <td>{{ duration(task.started_at, task.finished_at) }}</td>
+              <td class="wrap">
+                {{ task.error || task.summary || task.progress?.message || (task.warnings ?? []).join("；") }}
+              </td>
+            </tr>
+            <tr v-if="task.artifacts?.length" class="artifact-row">
+              <td colspan="6">
+                <ul
+                  class="artifact-list"
+                  :aria-label="`${stageNames[task.stage ?? ''] ?? task.stage}的中间产物`"
+                >
+                  <li v-for="(item, index) in task.artifacts" :key="index" :class="{ gone: !item.exists }">
+                    <span class="tag">{{ artifactKinds[item.kind ?? ""] ?? item.kind }}</span>
+                    <a v-if="item.exists && item.rel" :href="fileUrl(item.rel)" download>{{ item.label }}</a>
+                    <span v-else>{{ item.label }}</span>
+                    <small v-if="(item.count ?? 1) > 1">{{ item.count }} 个文件</small>
+                    <small>{{ item.exists ? fileSize(item.size) : "已清理" }}</small>
+                  </li>
+                </ul>
+              </td>
+            </tr>
+          </template>
           <tr v-if="!tasks.data.value?.tasks?.length">
             <td colspan="6" class="empty">还没有阶段记录（旧任务或进程内执行的任务没有记录）。</td>
           </tr>

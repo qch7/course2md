@@ -82,6 +82,10 @@ def test_job_runs_through_builtin_worker_and_reruns_organize(local_app):
     tasks = client.get(f"/api/v1/jobs/{job_id}/tasks").json()["tasks"]
     assert [task["stage"] for task in tasks] == ["download", "media", "output", "organize"]
     assert all("payload" not in task for task in tasks)
+    by_stage = {task["stage"]: task for task in tasks}
+    assert by_stage["organize"]["summary"] == "已生成详细版与缩略版笔记"
+    assert [item["kind"] for item in by_stage["organize"]["artifacts"]][:2] == ["notes", "notes"]
+    assert all(item["exists"] for item in by_stage["output"]["artifacts"])
     assert {task["stage"]: task["worker_id"] for task in tasks} == {
         "download": "builtin",
         "media": "builtin",

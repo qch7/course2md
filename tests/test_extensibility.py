@@ -125,6 +125,12 @@ def test_every_stage_declares_its_scheduling_contract():
     assert [name for name, stage in STAGE_TYPES.items() if stage.hub_only] == ["output", "cleanup"]
 
 
+def test_pipeline_stages_describe_their_output():
+    """阶段页的摘要与中间产物由阶段自己声明，主流程的每个阶段都要覆盖摘要。"""
+    for name in PIPELINE_STAGES:
+        assert STAGE_TYPES[name].summarize is not BaseStage.summarize, f"{name} 缺少输出摘要"
+
+
 def test_cache_key_only_depends_on_declared_options(tmp_path):
     from course2md.stages.codec import options_to_dict
 

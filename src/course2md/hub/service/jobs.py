@@ -21,6 +21,7 @@ from ...stages.registry import PIPELINE_STAGES, STAGE_LABELS
 from ..access import Forbidden, NotFound, server_mode
 from ..plugins import ensure_ready
 from .common import get_job, job_file, request_cancel, visible
+from .stage_report import describe_task
 
 
 def list_jobs(manager: JobManager, user: User = LOCAL_USER) -> list[dict]:
@@ -100,13 +101,17 @@ def cancel_job(manager: JobManager, job_id: str, user: User = LOCAL_USER) -> dic
 
 
 def job_tasks(manager: JobManager, job_id: str, user: User = LOCAL_USER) -> list[dict]:
-    """任务各阶段的执行记录（节点、状态、耗时、生成模型），不含选项与输入。"""
-    get_job(manager, job_id, user)
+    """任务各阶段的执行记录（节点、状态、耗时、摘要与中间产物），不含选项与输入。"""
+    job = get_job(manager, job_id, user)
     queue = getattr(manager, "queue", None)
     if queue is None:
         return []
     hidden = ("payload", "cache_key")
-    return [{key: value for key, value in task.items() if key not in hidden} for task in queue.tasks_for_job(job_id)]
+    root = job.out_dir.resolve()
+    return [
+        {**{key: value for key, value in task.items() if key not in hidden}, **describe_task(queue, task, root)}
+        for task in queue.tasks_for_job(job_id)
+    ]
 
 
 STAGE_ORDER = PIPELINE_STAGES

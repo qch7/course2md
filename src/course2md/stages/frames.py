@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, ClassVar
 from ..resolvers import ResolverError, download, get_resolver
 from ..util.text import ensure_dir
 from .artifacts import FrameSet, Transcript
-from .base import BaseStage, StageContext
+from .base import ArtifactRef, BaseStage, StageContext
 from .download import needs_hub
 
 if TYPE_CHECKING:
@@ -32,6 +32,20 @@ class FramesStage(BaseStage[list[Transcript], list[FrameSet]]):
         if inputs and needs_hub([item.media for item in inputs]):
             caps.append("hub")
         return caps
+
+    @classmethod
+    def summarize(cls, output: list[FrameSet]) -> str:
+        return f"保存关键帧 {sum(len(item.frames) for item in output)} 张"
+
+    @classmethod
+    def artifacts(cls, output: list[FrameSet]) -> list[ArtifactRef]:
+        refs: list[ArtifactRef] = []
+        for item in output:
+            if item.frames:
+                refs.append(ArtifactRef(f"关键帧 {item.stem}", "frames", tuple(frame.path for frame in item.frames)))
+            if item.index is not None:
+                refs.append(ArtifactRef(f"画面索引 {item.stem}", "index", (item.index,)))
+        return refs
 
     def run(self, ctx: StageContext, inputs: list[Transcript]) -> list[FrameSet]:
         from ..frames import sampling as frames_mod

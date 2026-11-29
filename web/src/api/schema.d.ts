@@ -2825,6 +2825,11 @@ export interface components {
       /** Affinity */
       affinity?: string | null;
       /**
+       * Artifacts
+       * @default []
+       */
+      artifacts: components["schemas"]["TaskArtifact"][];
+      /**
        * Attempts
        * @default 0
        */
@@ -2882,12 +2887,54 @@ export interface components {
        */
       status: string;
       /**
+       * Summary
+       * @default
+       */
+      summary: string;
+      /**
        * Warnings
        * @default []
        */
       warnings: string[];
       /** Worker Id */
       worker_id?: string | null;
+    } & {
+      [key: string]: unknown;
+    };
+    /** TaskArtifact */
+    TaskArtifact: {
+      /**
+       * Count
+       * @default 1
+       */
+      count: number;
+      /**
+       * Exists
+       * @default false
+       */
+      exists: boolean;
+      /**
+       * Kind
+       * @default
+       */
+      kind: string;
+      /**
+       * Label
+       * @default
+       */
+      label: string;
+      /**
+       * Location
+       * @default hub
+       */
+      location: string;
+      /** Rel */
+      rel?: string | null;
+      /**
+       * Size
+       * @default 0
+       */
+      size: number;
     } & {
       [key: string]: unknown;
     };

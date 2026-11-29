@@ -2722,6 +2722,14 @@
             ],
             "title": "Affinity"
           },
+          "artifacts": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/TaskArtifact"
+            },
+            "title": "Artifacts",
+            "type": "array"
+          },
           "attempts": {
             "default": 0,
             "title": "Attempts",
@@ -2811,6 +2819,11 @@
             "title": "Status",
             "type": "string"
           },
+          "summary": {
+            "default": "",
+            "title": "Summary",
+            "type": "string"
+          },
           "warnings": {
             "default": [],
             "items": {
@@ -2835,6 +2848,54 @@
           "id"
         ],
         "title": "Task",
+        "type": "object"
+      },
+      "TaskArtifact": {
+        "additionalProperties": true,
+        "properties": {
+          "count": {
+            "default": 1,
+            "title": "Count",
+            "type": "integer"
+          },
+          "exists": {
+            "default": false,
+            "title": "Exists",
+            "type": "boolean"
+          },
+          "kind": {
+            "default": "",
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "default": "",
+            "title": "Label",
+            "type": "string"
+          },
+          "location": {
+            "default": "hub",
+            "title": "Location",
+            "type": "string"
+          },
+          "rel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rel"
+          },
+          "size": {
+            "default": 0,
+            "title": "Size",
+            "type": "integer"
+          }
+        },
+        "title": "TaskArtifact",
         "type": "object"
       },
       "TaskProgress": {

@@ -9,7 +9,7 @@ from typing import ClassVar
 from ..asr.formats import Segment, merge_paragraphs, to_json, to_markdown, to_srt, to_txt, to_vtt
 from ..util.text import ensure_dir
 from .artifacts import Transcript, TranscriptFiles
-from .base import BaseStage, StageContext
+from .base import ArtifactRef, BaseStage, StageContext
 
 TRANSCRIPT_FORMATS = ("srt", "vtt", "txt", "md", "json")
 
@@ -25,6 +25,18 @@ class OutputStage(BaseStage[list[Transcript], list[TranscriptFiles]]):
     label: ClassVar[str] = "输出"
     cache_options: ClassVar[tuple[str, ...] | None] = ("out_dir", "formats")
     hub_only: ClassVar[bool] = True
+
+    @classmethod
+    def summarize(cls, output: list[TranscriptFiles]) -> str:
+        return f"写出 {sum(len(item.files) for item in output)} 个转写文件"
+
+    @classmethod
+    def artifacts(cls, output: list[TranscriptFiles]) -> list[ArtifactRef]:
+        refs = []
+        for item in output:
+            paths = (*item.files.values(), *([item.meta_path] if item.meta_path else []))
+            refs.append(ArtifactRef(f"转写文件 {item.stem}", "transcript", tuple(paths)))
+        return refs
 
     def run(self, ctx: StageContext, inputs: list[Transcript]) -> list[TranscriptFiles]:
         options = ctx.options
