@@ -195,6 +195,7 @@ def run_job(
         "brief_notes": str(result.brief_notes) if result.brief_notes else None,
         "note_workspace": str(result.note_workspace) if result.note_workspace else None,
         "delete_video": options.delete_video,
+        "delete_node_video": options.delete_node_video,
         "until": options.until,
         "reached": result.reached,
         "frame_selector": options.frame_selector,
@@ -205,10 +206,11 @@ def run_job(
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     ctx.check()
     # 提前停下说明用户还要继续处理这些视频，只有走完整条流水线才清理
-    if options.delete_video and options.until == PIPELINE_STAGES[-1]:
+    if (options.delete_video or options.delete_node_video) and options.until == PIPELINE_STAGES[-1]:
         cleanup = getattr(executor, "cleanup", None)
         if cleanup:
             cleanup(ctx, media)
+    if options.delete_video and options.until == PIPELINE_STAGES[-1]:
         _delete_downloads(options.out_dir, media.files, result)
         manifest["deleted_media"] = [str(path) for path in result.deleted_media]
         manifest["warnings"] = result.warnings

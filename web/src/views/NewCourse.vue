@@ -194,6 +194,7 @@ function payload(ids: string[], replace: boolean): CreateJobRequest {
     frame_selector: options.frameSelector || null,
     keep_audio: options.keepAudio,
     delete_video: options.deleteVideo,
+    delete_node_video: options.deleteNodeVideo,
     until: options.until,
     agent: options.agent,
     llm_base: options.llmBase || null,
@@ -515,10 +516,24 @@ onMounted(() => {
           </div>
           <div class="launch-row secondary">
             <p class="hint">{{ agentHint }}</p>
-            <label class="cleanup-choice" title="保留已生成的转写稿、笔记与配图；本地导入的视频由你管理">
-              <input v-model="options.deleteVideo" type="checkbox" :disabled="stopsEarly" />
-              <span>{{ stopsEarly ? "提前停下时保留视频" : "完成后清理下载的视频" }}</span>
-            </label>
+            <div
+              class="cleanup-choice"
+              role="group"
+              aria-label="整理完成后清理视频"
+              title="保留已生成的转写稿、笔记与配图；本地导入的视频由你管理"
+            >
+              <span>{{ stopsEarly ? "提前停下时保留视频" : "整理完成后清理视频：" }}</span>
+              <label title="Hub 上下载的视频">
+                <input v-model="options.deleteVideo" type="checkbox" :disabled="stopsEarly" />
+                <span>Hub</span>
+              </label>
+              <label
+                title="各计算节点上缓存的视频。不勾选时保留到缓存期结束（默认 7 天），同一节点接着转写、抽帧不必再从 Hub 取"
+              >
+                <input v-model="options.deleteNodeVideo" type="checkbox" :disabled="stopsEarly" />
+                <span>节点</span>
+              </label>
+            </div>
           </div>
         </section>
         <div v-if="!course" class="learning-notes" aria-label="笔记整理流程">

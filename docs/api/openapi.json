@@ -253,6 +253,11 @@
             ],
             "title": "Default Out"
           },
+          "delete_node_video": {
+            "default": true,
+            "title": "Delete Node Video",
+            "type": "boolean"
+          },
           "delete_video": {
             "default": true,
             "title": "Delete Video",
@@ -562,6 +567,18 @@
             ],
             "title": "Course Id"
           },
+          "delete_node_video": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "整理完成后清理各计算节点上缓存的视频",
+            "title": "Delete Node Video"
+          },
           "delete_video": {
             "anyOf": [
               {
@@ -571,7 +588,7 @@
                 "type": "null"
               }
             ],
-            "description": "成功后清理本任务下载的视频",
+            "description": "整理完成后清理 Hub 上本任务下载的视频",
             "title": "Delete Video"
           },
           "detail": {

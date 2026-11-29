@@ -12,6 +12,7 @@ from ...config import (
     AsrConfig,
     LlmConfig,
     default_agent,
+    default_delete_node_video,
     default_delete_video,
     default_detail,
     default_formats,
@@ -325,6 +326,7 @@ def _submit_targets(
             agent=agent,
             keep_audio=bool(body.get("keep_audio")),
             delete_video=bool(body.get("delete_video", default_delete_video())),
+            delete_node_video=bool(body.get("delete_node_video", default_delete_node_video())),
             until=shared.until,
         )
         manager.submit(job, options)

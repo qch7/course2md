@@ -13,7 +13,7 @@ import re
 import shutil
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin
@@ -34,8 +34,9 @@ DOWNLOAD_ATTEMPTS = 5  # 传输中断后的重试次数，每次用 Range 续传
 DOWNLOAD_TIMEOUT = (15, 120)  # (连接, 读取)：读取按每次等待数据计，不是整个下载的时限
 PART_TIMEOUT = 300
 ASSEMBLE_TIMEOUT = 600  # Hub 拼接并校验整个文件，几百 MB 需要数秒到数十秒
-# 阶段没有成功提交时保留的目录：下载好的视频（含没下完的 .part，可续传）
-RETRY_KEEP_DIRS = ("media",)
+# 节点上缓存到缓存期结束的目录：下载好的视频（含没下完的 .part，可续传）
+CACHED_DIRS = ("media",)
+SMALL_FILE_BYTES = 8 * 1024 * 1024  # 不超过这个大小的文件用内容摘要判断是否变化，更大的用大小加修改时间
 UPLOAD_PROGRESS_FRACTION = 0.3  # 上传主要发生在下载阶段之后，沿用下载阶段结束时的总进度
 
 # 上传进度回调：(已上传字节, 总字节)
@@ -342,7 +343,9 @@ class RemoteWorker(WorkerRunner):
         )
         self.http = transport
         self.work_dir = work_dir
+        # 阶段开始时任务目录里各文件的指纹，以及其中真正从 Hub 取回的输入
         self._before: dict[str, dict[str, str]] = {}
+        self._fetched: dict[str, set[str]] = {}
         self._active_job_id: str | None = None
 
     def register(self) -> None:
@@ -365,17 +368,18 @@ class RemoteWorker(WorkerRunner):
     def prepare(self, task: ClaimedTask, payload: dict[str, Any]) -> dict[str, Any]:
         root = self.job_dir(task)
         root.mkdir(parents=True, exist_ok=True)
-        fetched: dict[str, str] = {}
+        fetched: set[str] = set()
         for relative in payload.get("input_files", sorted(set(job_refs(payload["inputs"])))):
             target = resolve_relative(root, relative)
             if Path(relative).parts[0] in LOCAL_ONLY_DIRS:
                 continue
             if not self.http.download(task.id, relative, target):
                 raise HubError(f"Hub 缺少输入文件：{relative}，请重新运行前置阶段")
-            fetched[relative] = file_digest(target)
-        # 只有真正从 Hub 取回的输入才算"没变化就不必回传"。任务目录里遗留的文件（例如上次失败后保留的视频）
-        # 不是 Hub 给的输入，阶段结束时要当作输出上传，否则 Hub 永远收不到它
-        self._before[task.id] = fetched
+            fetched.add(relative)
+        # 记下阶段开始时目录里已有的文件：结束时没变化的不必回传。视频会在节点上缓存到缓存期结束，
+        # 之后的阶段看到它还在，不能每次都当作新文件再传一遍几百 MB
+        self._before[task.id] = self._files(root)
+        self._fetched[task.id] = fetched
         local = from_job_refs(payload, root)
         local["options"]["out_dir"] = str(root)
         return local
@@ -389,13 +393,8 @@ class RemoteWorker(WorkerRunner):
         original = self.http.complete
         self._active_job_id = task.job_id
 
-        committed = False
-
         def complete(task_id: str, worker_id: str, output: Any, warnings=None, model: str = "") -> str:
-            nonlocal committed
-            result = self._complete_with_retry(original, task_id, root, worker_id, output, warnings, model)
-            committed = True
-            return result
+            return self._complete_with_retry(original, task_id, root, worker_id, output, warnings, model)
 
         self.transport.complete = complete  # type: ignore[method-assign]
         try:
@@ -403,9 +402,10 @@ class RemoteWorker(WorkerRunner):
         finally:
             self.transport.complete = original  # type: ignore[method-assign]
             self._before.pop(task.id, None)
-            # 阶段没有成功提交（失败、取消、停机、上传中断）时，下载好的视频是节点上唯一的副本：
-            # 留着，重试才不必把几百 MB 重新下载一遍；超过保留期的由 prune_cache 回收
-            self._cleanup_temp(root, keep=() if committed else RETRY_KEEP_DIRS)
+            self._fetched.pop(task.id, None)
+            # 视频在节点上缓存到缓存期结束：失败后重试、同一节点接着做转写或抽帧都不必再传几百 MB。
+            # 整理完成后若选了清理节点视频，Hub 会派 node_cleanup 任务来删；其余由 prune_cache 回收
+            self._cleanup_temp(root, keep=CACHED_DIRS)
             self._active_job_id = None
 
     def _complete_with_retry(
@@ -431,13 +431,16 @@ class RemoteWorker(WorkerRunner):
             except Exception:  # noqa: BLE001  进度丢失不影响上传
                 pass
 
-        files = self.upload_outputs(task_id, root, report)
+        referenced = set(job_refs(refs))
+        files = self.upload_outputs(task_id, root, report, referenced)
         try:
             return complete(task_id, worker_id, refs, warnings, model, files=files)
         except HubError as exc:
             if "尚未上传" not in str(exc):
                 raise
-            return complete(task_id, worker_id, refs, warnings, model, files=self.upload_outputs(task_id, root, report))
+            return complete(
+                task_id, worker_id, refs, warnings, model, files=self.upload_outputs(task_id, root, report, referenced)
+            )
 
     @staticmethod
     def _cleanup_temp(root: Path, keep: tuple[str, ...] = ()) -> None:
@@ -497,9 +500,18 @@ class RemoteWorker(WorkerRunner):
         self.prune_cache()
 
     @staticmethod
-    def _files(root: Path) -> dict[str, str]:
+    def _fingerprint(path: Path) -> str:
+        """判断文件有没有变的指纹。小文件用内容摘要：内容变了但大小与修改时间都没变的情况（同一时间戳内被重写）
+        必须识别出来；大文件（视频）用大小加修改时间，免得每个阶段都把几百 MB 哈希两遍。"""
+        stat = path.stat()
+        if stat.st_size <= SMALL_FILE_BYTES:
+            return file_digest(path)
+        return f"stat:{stat.st_size}:{stat.st_mtime_ns}"
+
+    def _files(self, root: Path) -> dict[str, str]:
+        """任务目录里各文件的指纹，不含临时文件与只留在节点本地的目录。"""
         return {
-            path.relative_to(root).as_posix(): file_digest(path)
+            path.relative_to(root).as_posix(): self._fingerprint(path)
             for path in sorted(root.rglob("*"))
             if path.is_file()
             and not path.name.endswith((".part", ".lock"))
@@ -507,19 +519,27 @@ class RemoteWorker(WorkerRunner):
         }
 
     def upload_outputs(
-        self, task_id: str, root: Path, report: Callable[[str, int, int], None] | None = None
+        self,
+        task_id: str,
+        root: Path,
+        report: Callable[[str, int, int], None] | None = None,
+        referenced: Collection[str] = (),
     ) -> dict[str, str]:
-        """上传本阶段新产生或修改的文件（不含 media、audio），返回 相对路径 → 摘要。
+        """上传本阶段新产生或修改的文件（不含 audio），返回 相对路径 → 摘要。
 
+        阶段开始时就在目录里、而且没变的文件不传。例外：阶段输出引用了、但不是从 Hub 取回的文件
+        （例如重新运行下载阶段时已缓存在节点上的视频）仍要上传，否则 Hub 永远收不到它。
         report(文件名, 已上传字节, 总字节) 只在分块上传的大文件上被调用。
         """
         before = self._before.get(task_id, {})
+        fetched = self._fetched.get(task_id, set())
         files: dict[str, str] = {}
-        for relative, digest in self._files(root).items():
-            if before.get(relative) == digest:
+        for relative, fingerprint in self._files(root).items():
+            if before.get(relative) == fingerprint and not (relative in referenced and relative not in fetched):
                 continue
             name = Path(relative).name
             progress = (lambda done, total, name=name: report(name, done, total)) if report is not None else None
+            digest = file_digest(root / relative)
             self.http.upload(root / relative, digest, progress)
             files[relative] = digest
         return files

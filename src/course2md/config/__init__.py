@@ -264,8 +264,13 @@ def default_frames() -> bool:
 
 
 def default_delete_video() -> bool:
-    """网页默认在成功提取后清理本任务下载的视频。"""
+    """网页默认在整理完成后清理 Hub 上本任务下载的视频。"""
     return env("COURSE2MD_DELETE_VIDEO", "1") not in ("0", "false", "no")
+
+
+def default_delete_node_video() -> bool:
+    """网页默认在整理完成后清理各计算节点上缓存的视频。"""
+    return env("COURSE2MD_DELETE_NODE_VIDEO", "1") not in ("0", "false", "no")
 
 
 def default_frame_interval() -> float:

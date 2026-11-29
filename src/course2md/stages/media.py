@@ -28,6 +28,7 @@ class MediaStage(BaseStage[list[MediaFile], MediaOutput]):
     label: ClassVar[str] = "转写"
     # 来源与机位已经体现在输入的视频列表里，这里只需关心转写参数；out_dir 决定音频临时文件的位置。
     cache_options: ClassVar[tuple[str, ...] | None] = ("out_dir", "asr")
+    needs_media: ClassVar[bool] = True
 
     def __init__(self, backend: WhisperBackend | None = None) -> None:
         self.backend = backend

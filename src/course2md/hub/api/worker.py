@@ -17,6 +17,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from ...core.queue import NODE_PROTOCOL, LeaseLost
+from ...stages.registry import STAGE_TYPES
 from ...storage import file_digest
 from ...util.job_refs import LOCAL_ONLY_DIRS, from_job_refs, job_refs, resolve_relative, to_job_refs
 
@@ -170,6 +171,8 @@ def claim(body: ClaimBody, request: Request, worker=Depends(current_worker)) -> 
     root = Path(task.payload["options"]["out_dir"])
     payload = to_job_refs(task.payload, root)
     input_files: list[str] = []
+    stage = STAGE_TYPES.get(task.stage)
+    skipped = LOCAL_ONLY_DIRS if stage is not None and stage.needs_media else (*LOCAL_ONLY_DIRS, "media")
     for relative in set(job_refs(payload["inputs"])):
         target = resolve_relative(root, relative)
         candidates = target.rglob("*") if target.is_dir() else [target]
@@ -177,7 +180,7 @@ def claim(body: ClaimBody, request: Request, worker=Depends(current_worker)) -> 
             if (
                 path.is_file()
                 and path.resolve().is_relative_to(root.resolve())
-                and path.relative_to(root).parts[0] not in LOCAL_ONLY_DIRS
+                and path.relative_to(root).parts[0] not in skipped
                 and not path.name.endswith((".part", ".lock"))
             ):
                 input_files.append(path.relative_to(root).as_posix())

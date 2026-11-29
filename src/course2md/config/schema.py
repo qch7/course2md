@@ -180,7 +180,20 @@ SETTINGS: tuple[Setting, ...] = (
         "转写输出格式，可选 srt、vtt、txt、md、json。",
     ),
     Setting(
-        "COURSE2MD_DELETE_VIDEO", "output", "delete_video", True, "bool", "网页任务成功写出产物后清理本任务下载的视频。"
+        "COURSE2MD_DELETE_VIDEO",
+        "output",
+        "delete_video",
+        True,
+        "bool",
+        "网页任务整理完成后清理 Hub 上本任务下载的视频。",
+    ),
+    Setting(
+        "COURSE2MD_DELETE_NODE_VIDEO",
+        "output",
+        "delete_node_video",
+        True,
+        "bool",
+        "网页任务整理完成后清理各计算节点上缓存的视频；关闭时节点上的视频保留到缓存期结束（COURSE2MD_WORKER_CACHE_DAYS）。",
     ),
     Setting(
         "COURSE2MD_TERM_START",

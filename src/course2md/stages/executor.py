@@ -18,7 +18,7 @@ from ..core.queue import PROTOCOL_CAPABILITY
 from ..errors import rebuild_error
 from .artifacts import FrameSet, MediaFile, Notes, TranscriptFiles
 from .base import Cancelled, Stage, StageContext
-from .cleanup import CleanupStage
+from .cleanup import CleanupStage, NodeCleanupStage
 from .codec import decode, encode, options_to_dict
 from .dispatch import cache_key, requires_for
 from .registry import STAGE_LABELS, StageType, stage_label, stage_type
@@ -27,6 +27,10 @@ if TYPE_CHECKING:
     from threading import Event
 
     from ..core.queue import TaskQueue
+
+
+# 会把视频取到节点本机的阶段：这些阶段的执行节点上可能缓存着视频
+MEDIA_STAGES = ("download", "media", "frames")
 
 
 class Executor(Protocol):
@@ -269,9 +273,38 @@ class QueueExecutor:
         return f"等待{where}上线"
 
     def cleanup(self, ctx: StageContext, media: Any) -> None:
-        """视频保存在 Hub 上，清理在 Hub 本机完成并记录成一条阶段历史。"""
-        if any(item.remote for item in media.files):
+        """整理完成后按两个选项分别清理：Hub 上的视频在 Hub 本机完成，节点上缓存的视频派清理任务给各节点。"""
+        if not any(item.remote for item in media.files):
+            return
+        if ctx.options.delete_video:
             self.run(CleanupStage(), ctx, media)
+        if ctx.options.delete_node_video:
+            self._cleanup_nodes(ctx)
+
+    def _cleanup_nodes(self, ctx: StageContext) -> None:
+        """给用过这个课次视频的每台远程节点派一个清理任务。
+
+        不等待结果：节点离线时任务排着，上线后执行；课次本身不因此推迟完成。本机内置节点与本机节点和 Hub
+        共用任务目录，视频已由 Hub 一侧的清理处理，不需要再派。
+        """
+        remote = {item["id"] for item in self.queue.workers() if item["kind"] == "remote"}
+        holders = sorted(
+            {
+                task["worker_id"]
+                for task in self.queue.tasks_for_job(self.job_id)
+                if task["status"] == "done" and task["stage"] in MEDIA_STAGES and task["worker_id"] in remote
+            }
+        )
+        options = options_to_dict(ctx.options)
+        for worker_id in holders:
+            self.queue.enqueue(
+                self.job_id,
+                NodeCleanupStage.name,
+                {"options": options, "inputs": None, "run_id": self.run_id},
+                requires=requires_for(NodeCleanupStage.name, ctx.options),
+                affinity=worker_id,
+                owner_id=self.owner_id,
+            )
 
 
 def rebuild_task_error(task: dict[str, Any]) -> Exception:

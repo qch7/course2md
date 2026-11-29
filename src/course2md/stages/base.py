@@ -84,6 +84,8 @@ class BaseStage(Generic[In, Out]):
     pinned_to_anchor 必须在媒体节点上运行（需要读取原视频）；节点离线时按
                      :meth:`fallback_requires` 交给其它节点
     hub_only         轻量的落盘/物化阶段，由 Hub 直接在本机输出目录执行，不经节点队列领取
+    needs_media      要读取原视频（转写、抽帧）。输入里出现视频路径不代表要用它（转写结果里就带着），
+                     只有声明了这一项的阶段，节点才会把视频取到本机
     summarize        输出的一句话摘要；artifacts 列出输出里的中间产物，供阶段页展示与存储管理
     """
 
@@ -93,6 +95,7 @@ class BaseStage(Generic[In, Out]):
     anchors_node: ClassVar[bool] = False
     pinned_to_anchor: ClassVar[bool] = False
     hub_only: ClassVar[bool] = False
+    needs_media: ClassVar[bool] = False
 
     @classmethod
     def create(cls, **_resources: Any) -> BaseStage[In, Out]:
