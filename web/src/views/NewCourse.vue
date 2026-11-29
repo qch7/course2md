@@ -19,6 +19,7 @@ import {
 import AppIcon from "@/components/AppIcon.vue";
 import BrandMark from "@/components/BrandMark.vue";
 import OptionsDialog from "@/components/OptionsDialog.vue";
+import StageRange from "@/components/StageRange.vue";
 import { absorb, absorbCourse, dropJob, isBusy, store, watchJob } from "@/stores/jobs";
 import { isAdmin, options, session } from "@/stores/session";
 import { showError, toast, ui } from "@/stores/ui";
@@ -75,12 +76,6 @@ function resumableJob(item: Session): Job | undefined {
   return job && isPartial(job) ? job : undefined;
 }
 
-const untilIndex = computed({
-  get: () => Math.max(0, stageIndex(options.until)),
-  set: (index: number) => {
-    options.until = stageOrder[Math.min(Math.max(index, 0), stageOrder.length - 1)];
-  },
-});
 const stopsEarly = computed(() => options.until !== "organize");
 
 /** 被整理开关关掉的阶段在滑块上变灰：它们会被跳过，不会真的执行。 */
@@ -90,6 +85,7 @@ function stageSkipped(stage: string): boolean {
   if (stage === "organize") return !options.refine;
   return false;
 }
+const skippedStages = computed(() => stageOrder.filter(stageSkipped));
 
 const available = computed(() => sessions.value.filter((item) => !sessionBusy(item)));
 const chosenCount = computed(
@@ -476,26 +472,9 @@ onMounted(() => {
             <button class="quiet-button options-button" type="button" @click="optionsDialog?.open()">
               <AppIcon name="settings" :size="16" />整理选项
             </button>
-            <label class="stage-slider" title="先把视频都下载下来，之后再慢慢处理；中间结果都保存在 Hub">
-              <span class="stage-slider-title">处理到「{{ stageNames[options.until] }}」</span>
-              <input
-                v-model.number="untilIndex"
-                type="range"
-                min="0"
-                :max="stageOrder.length - 1"
-                step="1"
-                aria-label="处理到哪个阶段"
-                :aria-valuetext="stageNames[options.until]"
-              />
-              <span class="stage-ticks" aria-hidden="true">
-                <i
-                  v-for="(stage, index) in stageOrder"
-                  :key="stage"
-                  :class="{ passed: index <= untilIndex, skipped: stageSkipped(stage) }"
-                  >{{ stageNames[stage] }}</i
-                >
-              </span>
-            </label>
+            <div class="stage-slider" title="先把视频都下载下来，之后再慢慢处理；中间结果都保存在 Hub">
+              <StageRange v-model:until="options.until" single compact :skipped="skippedStages" />
+            </div>
             <button
               class="primary-button start-button"
               :disabled="

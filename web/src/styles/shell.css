@@ -19,14 +19,14 @@
   flex-direction: column;
   gap: 8px;
   min-height: 0;
-  padding: 24px 14px 14px;
+  padding: 20px 14px 12px;
   background: var(--sunken);
 }
 .brand {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 2px 8px 24px;
+  padding: 2px 8px 14px;
   color: var(--ink);
 }
 .brand:hover {
@@ -103,7 +103,7 @@
 .sidebar-heading {
   display: flex;
   justify-content: space-between;
-  padding: 22px 12px 4px;
+  padding: 14px 12px 4px;
   font-size: 11px;
   letter-spacing: 0.5px;
   color: var(--faint);
@@ -300,20 +300,24 @@
 .history-empty small {
   font-size: 11px;
 }
+/* 管理入口排成两列：七个单列条目要占三百多像素，把课程列表挤成只剩三四条 */
 .sidebar-nav {
   display: grid;
-  gap: 3px;
-  padding: 12px 0;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px;
+  padding: 8px 0 10px;
   border-bottom: 1px solid var(--line-strong);
 }
 .sidebar-nav a {
   display: flex;
   align-items: center;
-  gap: 11px;
-  padding: 9px 12px;
+  gap: 8px;
+  min-width: 0;
+  padding: 7px 10px;
   border-radius: var(--radius-s);
   color: var(--muted);
-  font-size: 13px;
+  font-size: 12.5px;
+  white-space: nowrap;
   transition:
     background-color 0.2s,
     color 0.2s;
@@ -332,7 +336,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 8px 0 0 6px;
+  padding: 6px 0 0 6px;
   font-size: 12.5px;
   color: var(--muted);
 }
