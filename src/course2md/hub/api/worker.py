@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 
 from ...core.queue import LeaseLost
 from ...storage import file_digest
-from ...util.job_refs import from_job_refs, job_refs, resolve_relative, to_job_refs
+from ...util.job_refs import LOCAL_ONLY_DIRS, from_job_refs, job_refs, resolve_relative, to_job_refs
 
 router = APIRouter(prefix="/worker", tags=["计算节点"])
 MAX_BLOB_BYTES = 2 * 1024 * 1024 * 1024
@@ -138,7 +138,7 @@ def claim(body: ClaimBody, request: Request, worker=Depends(current_worker)) -> 
             if (
                 path.is_file()
                 and path.resolve().is_relative_to(root.resolve())
-                and path.relative_to(root).parts[0] not in ("media", "audio")
+                and path.relative_to(root).parts[0] not in LOCAL_ONLY_DIRS
                 and not path.name.endswith((".part", ".lock"))
             ):
                 input_files.append(path.relative_to(root).as_posix())

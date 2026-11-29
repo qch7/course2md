@@ -2,7 +2,7 @@
 
 - :class:`HttpTransport` 实现与 :class:`course2md.core.queue.TaskQueue` 相同的节点方法。
 - :class:`RemoteWorker` 在本地工作目录（``<work_dir>/<job_id>``）执行阶段：执行前下载需要的 Hub 文件，
-  执行后上传新产生的文件，Hub 再写回自己的任务目录。下载的视频与音频留在节点上。
+  执行后上传新产生的文件，Hub 再写回自己的任务目录。下载的视频由 Hub 保存，中间音频留在节点上。
 """
 
 from __future__ import annotations
@@ -21,11 +21,8 @@ import requests
 from ..config import default_worker_cache_days
 from ..core.queue import ClaimedTask, LeaseLost
 from ..storage import file_digest
-from ..util.job_refs import SCHEME, from_job_refs, job_refs, resolve_relative, to_job_refs
+from ..util.job_refs import LOCAL_ONLY_DIRS, SCHEME, from_job_refs, job_refs, resolve_relative, to_job_refs
 from .runner import WorkerRunner
-
-# 留在节点本地、不回传 Hub 的目录（原视频与中间音频）
-LOCAL_ONLY_DIRS = ("media", "audio")
 
 
 class HubError(RuntimeError):
@@ -254,7 +251,7 @@ class RemoteWorker(WorkerRunner):
 
     @staticmethod
     def _cleanup_temp(root: Path) -> None:
-        """清理阶段临时工作文件（下载的输入与已回传的输出），仅保留 media/ 等节点本地缓存。"""
+        """清理阶段临时工作文件（下载的输入与已回传的输出），仅保留 audio/ 等只在节点本地使用的目录。"""
         if not root.is_dir():
             return
         for entry in list(root.iterdir()):
@@ -278,7 +275,7 @@ class RemoteWorker(WorkerRunner):
             pass
 
     def prune_cache(self, max_age_seconds: float | None = None, now: float | None = None) -> int:
-        """清理工作目录中的空任务目录以及超过保留期的本地视频缓存目录。"""
+        """清理工作目录中的空任务目录以及超过保留期的遗留工作目录。"""
         if not self.work_dir.is_dir():
             return 0
         if max_age_seconds is None:

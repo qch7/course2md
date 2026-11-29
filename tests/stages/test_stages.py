@@ -26,6 +26,7 @@ from course2md.stages import (
     load_artifact,
     select_primary,
 )
+from course2md.stages import download as download_stage
 from course2md.stages import media as media_stage
 from course2md.stages.options import JobOptions
 
@@ -141,7 +142,7 @@ class RecordingExecutor(LocalExecutor):
 
 def _fake_media(monkeypatch, tmp_path):
     refs = [MediaRef(str(tmp_path / "room.mp4"), "room.mp4", view=1)]
-    monkeypatch.setattr(media_stage, "get_resolver", lambda source: SimpleNamespace(resolve=lambda *args: refs))
+    monkeypatch.setattr(download_stage, "get_resolver", lambda source: SimpleNamespace(resolve=lambda *args: refs))
     monkeypatch.setattr(
         media_stage,
         "WhisperBackend",
@@ -168,7 +169,7 @@ def test_run_job_sends_every_stage_through_executor(tmp_path, monkeypatch):
     monkeypatch.setattr(lesson, "build_note_pair", lambda *args, **kwargs: NotePair("# 详\n", "# 略\n"))
     executor = RecordingExecutor()
     result = pipeline.run_job(JobOptions(source="mock", out_dir=tmp_path / "out"), executor=executor)
-    assert [name for name, _ in executor.calls] == ["media", "frames", "proofread", "output", "organize"]
+    assert [name for name, _ in executor.calls] == ["download", "media", "frames", "proofread", "output", "organize"]
     assert all(isinstance(requires, tuple) for _, requires in executor.calls)
     assert result.detailed_notes.is_file()
 
@@ -177,7 +178,7 @@ def test_run_job_without_ai_only_runs_media_and_output(tmp_path, monkeypatch):
     _fake_media(monkeypatch, tmp_path)
     executor = RecordingExecutor()
     result = pipeline.run_job(JobOptions(source="mock", out_dir=tmp_path / "out", ai=False), executor=executor)
-    assert [name for name, _ in executor.calls] == ["media", "output"]
+    assert [name for name, _ in executor.calls] == ["download", "media", "output"]
     assert result.transcripts["srt"].is_file()
 
 
@@ -186,6 +187,7 @@ def test_media_stage_reuses_matching_backend(tmp_path, monkeypatch):
     options = JobOptions(source="mock", out_dir=tmp_path / "out", ai=False)
     shared = SimpleNamespace(cfg=options.asr, transcribe=lambda samples: [Segment(0, 1, "复用。")])
     stage = media_stage.MediaStage(shared)
-    output = stage.run(StageContext(options=options))
+    video = MediaFile(path=tmp_path / "room.mp4", name="room.mp4", remote=False, view=1)
+    output = stage.run(StageContext(options=options), [video])
     assert stage.backend is shared
     assert output.transcripts[0].segments[0].text == "复用。"

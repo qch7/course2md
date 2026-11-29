@@ -1,7 +1,8 @@
-"""媒体阶段：解析来源、下载、抽音频、转写。
+"""转写阶段：从下载好的视频抽音频并转写。
 
-输入为任务选项中的来源，输出每一路本地视频（:class:`MediaFile`）与转写
+输入为下载阶段产出的每一路本地视频（:class:`MediaFile`），输出这些视频与转写
 （:class:`Transcript`）。音频过短的媒体只保留视频记录，不产生转写。
+视频由 Hub 保存，任何具备语音识别能力的节点都可以领取本阶段。
 """
 
 from __future__ import annotations
@@ -11,23 +12,22 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from ..asr import audio as audio_mod
 from ..asr.whisper import WhisperBackend
-from ..resolvers import ResolverError, download, get_resolver, public_source
-from ..resolvers.base import MediaRef
-from ..util.text import ensure_dir, hhmmss, safe_name
+from ..util.text import hhmmss, safe_name
 from .artifacts import MediaFile, MediaOutput, Transcript
 from .base import BaseStage, StageContext
+from .download import legacy_media_key, needs_hub
 
 if TYPE_CHECKING:
     from .options import JobOptions
 
 
-class MediaStage(BaseStage[None, MediaOutput]):
+class MediaStage(BaseStage[list[MediaFile], MediaOutput]):
     """backend 可由调用方传入复用；配置不一致时换成新模型，运行后保存在 self.backend。"""
 
     name: ClassVar[str] = "media"
     label: ClassVar[str] = "转写"
-    cache_options: ClassVar[tuple[str, ...] | None] = ("source", "session_id", "views", "out_dir", "asr")
-    anchors_node: ClassVar[bool] = True
+    # 来源与机位已经体现在输入的视频列表里，这里只需关心转写参数；out_dir 决定音频临时文件的位置。
+    cache_options: ClassVar[tuple[str, ...] | None] = ("out_dir", "asr")
 
     def __init__(self, backend: WhisperBackend | None = None) -> None:
         self.backend = backend
@@ -40,33 +40,21 @@ class MediaStage(BaseStage[None, MediaOutput]):
         return {"backend": self.backend} if self.backend is not None else {}
 
     @classmethod
-    def requires(cls, options: JobOptions, inputs: None = None) -> list[str]:
-        try:
-            name = get_resolver(options.source).name
-        except Exception:  # noqa: BLE001  解析器缺失时仍允许排队，执行时报告原因
-            return ["asr"]
-        # 本地文件只存在于 Hub 所在电脑，由内置节点处理
-        return ["asr", "resolver:local", "hub"] if name == "local" else ["asr", f"resolver:{name}"]
+    def requires(cls, options: JobOptions, inputs: list[MediaFile] | None = None) -> list[str]:
+        # 本地视频只存在于 Hub 所在电脑；下载的视频存放在 Hub，任何节点都能取回
+        return ["asr", "hub"] if inputs and needs_hub(inputs) else ["asr"]
+
+    @classmethod
+    def legacy_cache_key(cls, options: dict[str, Any]) -> str | None:
+        return legacy_media_key(options)
 
     @classmethod
     def model(cls, options: JobOptions) -> str:
         return f"faster-whisper {options.asr.model}"
 
-    def run(self, ctx: StageContext, inputs: None = None) -> MediaOutput:
+    def run(self, ctx: StageContext, inputs: list[MediaFile]) -> MediaOutput:
         options = ctx.options
-        media_dir = ensure_dir(options.out_dir / "media")
-
-        ctx.progress("解析", 0.02, f"解析来源：{public_source(options.source)[:80]}", None)
-        resolver = get_resolver(options.source)
-        refs = resolver.resolve(options.source, options.session_id, options.views)
-        if not refs:
-            raise ResolverError("没有解析到任何媒体")
-        ctx.progress("解析", 0.06, f"解析到 {len(refs)} 路机位：{', '.join(r.name for r in refs)}", None)
-
-        output = MediaOutput()
-        for index, ref in enumerate(refs, 1):
-            ctx.check()
-            output.files.append(_fetch_media_file(ctx, media_dir, ref, index, len(refs)))
+        output = MediaOutput(files=list(inputs))
 
         if self.backend is None or self.backend.cfg != options.asr:
             self.backend = WhisperBackend(options.asr)
@@ -79,42 +67,6 @@ class MediaStage(BaseStage[None, MediaOutput]):
                 output.transcripts.append(transcript)
         _remove_empty_audio_dir(options.out_dir / "audio", options.keep_audio)
         return output
-
-
-def _fetch_media_file(ctx: StageContext, media_dir: Path, ref: MediaRef, index: int, count: int) -> MediaFile:
-    """远程机位下载到 media 目录（已存在则跳过），本地机位直接引用原路径。"""
-    progress = ctx.progress
-    if ref.is_remote:
-        dest = media_dir / safe_name(ref.name)
-        share = (index - 1) / count
-        if dest.exists() and dest.stat().st_size > 0:
-            progress("下载", 0.08 + 0.22 * index / count, f"已存在，跳过：{dest.name}", 1.0)
-        else:
-            progress("下载", 0.08 + 0.22 * share, f"开始下载 {ref.name}", 0.0)
-
-            def on_bytes(have: int, total: int, ref: MediaRef = ref, share: float = share) -> None:
-                ratio = min(1.0, have / total) if total else 0.0
-                progress(
-                    "下载",
-                    0.08 + 0.22 * (share + ratio / count),
-                    f"{ref.name}  {have / 1048576:.0f} / {total / 1048576:.0f} MB",
-                    ratio,
-                )
-
-            import requests
-
-            with requests.Session() as http:
-                download(ref, dest, progress=on_bytes, session=http)
-    else:
-        dest = Path(ref.url)
-    return MediaFile(
-        path=dest,
-        name=ref.name,
-        remote=ref.is_remote,
-        view=ref.view,
-        primary=bool(getattr(ref, "primary", False)),
-        meta=dict(ref.meta),
-    )
 
 
 def _transcribe_media(

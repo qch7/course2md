@@ -9,6 +9,7 @@ from ..resolvers import ResolverError, download, get_resolver
 from ..util.text import ensure_dir
 from .artifacts import FrameSet, Transcript
 from .base import BaseStage, StageContext
+from .download import needs_hub
 
 if TYPE_CHECKING:
     from .options import JobOptions
@@ -18,23 +19,19 @@ class FramesStage(BaseStage[list[Transcript], list[FrameSet]]):
     name: ClassVar[str] = "frames"
     label: ClassVar[str] = "画面"
     cache_options: ClassVar[tuple[str, ...] | None] = ("out_dir", "frame_interval", "frame_selector")
-    pinned_to_anchor: ClassVar[bool] = True
 
     @classmethod
     def requires(cls, options: JobOptions, inputs: list[Transcript] | None = None) -> list[str]:
         from ..frame_selectors.api import DEFAULT_SELECTOR
 
         if options.frame_selector == DEFAULT_SELECTOR:
-            return ["frames"]
-        return ["frames:decode", f"frame-selector:{options.frame_selector}"]
-
-    @classmethod
-    def fallback_requires(cls, options: JobOptions) -> list[str]:
-        """原视频可能已清理：其它节点需能解析来源重新下载。"""
-        from .media import MediaStage
-
-        source_caps = [cap for cap in MediaStage.requires(options) if cap != "asr"]
-        return sorted(set(cls.requires(options) + source_caps))
+            caps = ["frames"]
+        else:
+            caps = ["frames:decode", f"frame-selector:{options.frame_selector}"]
+        # 视频保存在 Hub，任何节点都能取回；只有本地导入的视频必须在 Hub 所在电脑上读取
+        if inputs and needs_hub([item.media for item in inputs]):
+            caps.append("hub")
+        return caps
 
     def run(self, ctx: StageContext, inputs: list[Transcript]) -> list[FrameSet]:
         from ..frames import sampling as frames_mod

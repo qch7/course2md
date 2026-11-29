@@ -15,7 +15,6 @@ from course2md.core.versions import NoteVersions
 from course2md.hub.app import create_app
 from course2md.jobs.job import Job
 from course2md.jobs.manager import JobManager
-from course2md.resolvers.base import MediaRef
 from course2md.stages import media as media_stage
 from course2md.stages.artifacts import MediaFile, MediaOutput
 from course2md.stages.base import StageContext
@@ -94,26 +93,26 @@ def test_head_blob_touches_mtime_to_protect_inflight_upload(tmp_path):
 def test_remote_worker_cleans_temp_files_and_prunes_stale_media_cache(tmp_path):
     node = RemoteWorker(Mock(), set(), tmp_path)
 
-    # 1) _cleanup_temp 删掉临时下载/输出文件，保留非空 media/
+    # 1) _cleanup_temp 删掉临时下载/输出文件（视频由 Hub 保存，节点上的副本也是临时的），只保留非空 audio/
     job_root = tmp_path / "job-a"
     (job_root / "media").mkdir(parents=True)
+    (job_root / "audio").mkdir()
     (job_root / "frames").mkdir()
     (job_root / "notes" / "agent-workspace" / "w1").mkdir(parents=True)
     (job_root / "media" / "video.mp4").write_bytes(b"mp4")
+    (job_root / "audio" / "video.wav").write_bytes(b"wav")
     (job_root / "frames" / "f1.jpg").write_bytes(b"jpg")
     (job_root / "notes" / "lecture.notes.md").write_text("# note", encoding="utf-8")
     (job_root / "notes" / "agent-workspace" / "w1" / "context.json").write_text("{}", encoding="utf-8")
 
     node._cleanup_temp(job_root)
-    assert (job_root / "media" / "video.mp4").is_file()
+    assert (job_root / "audio" / "video.wav").is_file()
+    assert not (job_root / "media").exists()
     assert not (job_root / "frames").exists()
     assert not (job_root / "notes").exists()
 
-    # 2) CleanupStage 清掉 media 后，_cleanup_temp 会顺带移除空的任务目录
-    CleanupStage().run(
-        StageContext(JobOptions(source="x", out_dir=job_root)),
-        MediaOutput(files=[MediaFile(path=job_root / "media" / "video.mp4", name="video.mp4", remote=True)]),
-    )
+    # 2) 音频清掉后，_cleanup_temp 会顺带移除空的任务目录
+    (job_root / "audio" / "video.wav").unlink()
     node._cleanup_temp(job_root)
     assert not job_root.exists()
 
@@ -150,11 +149,7 @@ def test_remote_worker_cleans_temp_files_and_prunes_stale_media_cache(tmp_path):
 def test_media_stage_cleans_intermediate_wav_on_short_audio_and_failure(tmp_path, monkeypatch):
     video = tmp_path / "v.mp4"
     video.write_bytes(b"video")
-    monkeypatch.setattr(
-        media_stage,
-        "get_resolver",
-        lambda source: SimpleNamespace(resolve=lambda *args: [MediaRef(str(video), "v.mp4", view=1)]),
-    )
+    inputs = [MediaFile(path=video, name="v.mp4", remote=False, view=1)]
 
     def make_wav(_media, wav_path, duration):
         wav_path.parent.mkdir(parents=True, exist_ok=True)
@@ -165,7 +160,7 @@ def test_media_stage_cleans_intermediate_wav_on_short_audio_and_failure(tmp_path
     monkeypatch.setattr(media_stage.audio_mod, "prepare", lambda m, w: make_wav(m, w, 2.0))
     monkeypatch.setattr(media_stage, "WhisperBackend", lambda cfg: SimpleNamespace(cfg=cfg, transcribe=lambda s: []))
     out_short = tmp_path / "out-short"
-    media_stage.MediaStage().run(StageContext(JobOptions(source="x", out_dir=out_short, keep_audio=False)))
+    media_stage.MediaStage().run(StageContext(JobOptions(source="x", out_dir=out_short, keep_audio=False)), inputs)
     assert not (out_short / "audio").exists()
 
     # 转写异常时也应清理 wav
@@ -178,8 +173,28 @@ def test_media_stage_cleans_intermediate_wav_on_short_audio_and_failure(tmp_path
     )
     out_fail = tmp_path / "out-fail"
     with pytest.raises(RuntimeError, match="boom"):
-        media_stage.MediaStage().run(StageContext(JobOptions(source="x", out_dir=out_fail, keep_audio=False)))
+        media_stage.MediaStage().run(StageContext(JobOptions(source="x", out_dir=out_fail, keep_audio=False)), inputs)
     assert not list((out_fail / "audio").glob("*.wav"))
+
+
+def test_cleanup_stage_removes_downloaded_videos_and_the_empty_directory(tmp_path):
+    media_dir = tmp_path / "media"
+    media_dir.mkdir()
+    video = media_dir / "video.mp4"
+    video.write_bytes(b"mp4")
+    imported = tmp_path / "imported.mp4"
+    imported.write_bytes(b"keep")
+    CleanupStage().run(
+        StageContext(JobOptions(source="x", out_dir=tmp_path)),
+        MediaOutput(
+            files=[
+                MediaFile(path=video, name="video.mp4", remote=True),
+                MediaFile(path=imported, name="imported.mp4", remote=False),
+            ]
+        ),
+    )
+    assert not media_dir.exists()
+    assert imported.is_file()
 
 
 def test_find_reusable_is_scoped_by_job_and_owner(tmp_path):

@@ -65,7 +65,9 @@ class MessageRequest(_Body):
 
 
 class RerunRequest(_Body):
-    from_stage: str = Field("organize", description="从哪个阶段重新运行：media、frames、proofread、output、organize")
+    from_stage: str = Field(
+        "organize", description="从哪个阶段重新运行：download、media、frames、proofread、output、organize"
+    )
     agent: str | None = Field(None, description="换用的整理后端")
     agent_provider: str | None = None
     agent_model: str | None = None

@@ -1,4 +1,7 @@
-"""成功后由原计算节点清理下载的视频。"""
+"""成功后清理 Hub 任务目录里下载的视频。
+
+视频保存在 Hub 上，所以清理由 Hub 直接执行（``hub_only``），不再需要回到原来的计算节点。
+"""
 
 from typing import ClassVar
 
@@ -9,6 +12,7 @@ from .base import BaseStage, StageContext
 class CleanupStage(BaseStage[MediaOutput, None]):
     name: ClassVar[str] = "cleanup"
     label: ClassVar[str] = "清理视频"
+    hub_only: ClassVar[bool] = True
 
     def run(self, ctx: StageContext, inputs: MediaOutput) -> None:
         media_dir = (ctx.options.out_dir / "media").resolve()

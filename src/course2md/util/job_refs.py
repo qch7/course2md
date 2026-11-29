@@ -13,6 +13,10 @@ from typing import Any
 
 SCHEME = "job://"
 
+# 只留在产生它的节点上、不经过 Hub 的任务子目录（中间音频）。下载的视频由 Hub 统一保存，
+# 这样转写、抽帧可以由任意节点执行，也不会因节点缓存过期而丢失。
+LOCAL_ONLY_DIRS = ("audio",)
+
 
 def _map_strings(value: Any, convert: Callable[[str], str]) -> Any:
     if isinstance(value, str):

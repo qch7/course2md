@@ -2444,7 +2444,7 @@
           },
           "from_stage": {
             "default": "organize",
-            "description": "从哪个阶段重新运行：media、frames、proofread、output、organize",
+            "description": "从哪个阶段重新运行：download、media、frames、proofread、output、organize",
             "title": "From Stage",
             "type": "string"
           },
