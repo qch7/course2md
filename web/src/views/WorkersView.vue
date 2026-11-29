@@ -86,7 +86,7 @@ const meshRemote = computed<MeshNode[]>(() =>
       id: worker.id,
       kind: "remote",
       label: worker.name || worker.id,
-      sub: worker.disabled ? "已停用" : `${worker.capabilities?.length ?? 0} 项能力`,
+      sub: worker.disabled ? "连入 · 已停用" : `连入 · ${worker.capabilities?.length ?? 0} 项能力`,
       status: workerStatus(worker),
     })),
 );
@@ -95,7 +95,7 @@ const meshExternal = computed<MeshNode[]>(() =>
     id: link.id,
     kind: "external",
     label: hubHost(link.hub_url),
-    sub: linkStatusLabels[link.status ?? "disconnected"] ?? link.status,
+    sub: `连出 · ${linkStatusLabels[link.status ?? "disconnected"] ?? link.status}`,
     status: linkMeshStatus(link.status),
   })),
 );
@@ -515,6 +515,9 @@ async function copy(text: string): Promise<void> {
             </li>
           </ul>
           <span class="mesh-tip">点击查看详情，可拖动 · 虚线离线，流动的线执行中</span>
+          <span class="mesh-tip mesh-arrow-tip"
+            >箭头 = 发起连接的一方 → 被连接的 Hub（任务下发方向与箭头相反）</span
+          >
         </div>
       </section>
 

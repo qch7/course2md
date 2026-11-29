@@ -27,6 +27,10 @@
   color: var(--faint);
   font-size: 12px;
 }
+.mesh-arrow-tip {
+  flex-basis: 100%;
+  text-align: right;
+}
 .node-section {
   display: grid;
   gap: 14px;

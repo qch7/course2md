@@ -169,6 +169,62 @@ describe("mesh topology and local nodes", () => {
     expect(wrapper.findAll(".worker-card").some((card) => card.text().includes("内置节点"))).toBe(false);
   });
 
+  it("points arrows from the side that opened the connection to the hub it connected to", async () => {
+    // 节点数据异步到达，新节点先从 Hub 位置弹出，此时挤在一起不画箭头；手动推进动画帧让布局先静止
+    let pending: FrameRequestCallback[] = [];
+    let clock = 1000;
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => pending.push(callback));
+    vi.stubGlobal("cancelAnimationFrame", () => undefined);
+    try {
+      await render();
+      for (let index = 0; index < 300; index += 1) {
+        const callbacks = pending;
+        pending = [];
+        clock += 17;
+        for (const callback of callbacks) callback(clock);
+        await flushPromises();
+      }
+      assertArrows();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  function assertArrows(): void {
+    // 本机节点在同一进程内没有连接，不画箭头；连入的节点与外部 Hub 各一支
+    expect(wrapper.findAll(".mesh-arrow.kind-local")).toHaveLength(0);
+    expect(wrapper.findAll(".mesh-arrow.kind-remote")).toHaveLength(1);
+    expect(wrapper.findAll(".mesh-arrow.kind-external")).toHaveLength(1);
+    // 「＋」入口不是真实连接
+    expect(wrapper.findAll(".mesh-arrow.status-add")).toHaveLength(0);
+
+    const hub = position(".mesh-hub");
+    const tip = (kind: string): { x: number; y: number } => {
+      const d = wrapper.find(`.mesh-arrow.kind-${kind}`).attributes("d")!;
+      const [x, y] = /^M([-\d.e]+) ([-\d.e]+)/.exec(d)!.slice(1).map(Number);
+      return { x: x!, y: y! };
+    };
+    const node = (kind: string): { x: number; y: number } =>
+      position(`.mesh-vertex.kind-${kind}:not(.status-add)`);
+    const gap = (a: { x: number; y: number }, b: { x: number; y: number }): number =>
+      Math.hypot(a.x - b.x, a.y - b.y);
+
+    // 连入的节点主动连 Hub：尖端贴着 Hub 轮廓，而不是节点
+    expect(gap(tip("remote"), hub)).toBeCloseTo(50, 0);
+    expect(gap(tip("remote"), node("remote"))).toBeGreaterThan(gap(tip("remote"), hub));
+    // 本机 Hub 主动连外部 Hub：尖端贴着外部 Hub 轮廓
+    expect(gap(tip("external"), node("external"))).toBeCloseTo(29, 0);
+    expect(gap(tip("external"), hub)).toBeGreaterThan(gap(tip("external"), node("external")));
+
+    expect(wrapper.find(".mesh-vertex.kind-remote:not(.status-add)").attributes("aria-label")).toContain(
+      "由它连入本机 Hub",
+    );
+    expect(wrapper.find(".mesh-vertex.kind-external:not(.status-add)").attributes("aria-label")).toContain(
+      "由本机连出",
+    );
+    expect(wrapper.find(".mesh-foot").text()).toContain("箭头 = 发起连接的一方");
+  }
+
   function position(selector: string): { x: number; y: number } {
     const match = /translate\(([-\d.e]+) ([-\d.e]+)\)/.exec(wrapper.find(selector).attributes("transform")!)!;
     return { x: Number(match[1]), y: Number(match[2]) };

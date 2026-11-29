@@ -115,6 +115,23 @@
   stroke-width: 3;
   opacity: 1;
 }
+/* 虚线沿路径方向流动，路径是 Hub → 节点；外部 Hub 是本机去算它的任务，执行方向相反 */
+.mesh-edge.kind-external.status-busy {
+  animation-direction: reverse;
+}
+.mesh-arrows {
+  pointer-events: none;
+}
+.mesh-arrow {
+  fill: var(--kind);
+  opacity: 0.8;
+}
+.mesh-arrow.status-off {
+  opacity: 0.4;
+}
+.mesh-arrow.selected {
+  opacity: 1;
+}
 @keyframes mesh-flow {
   to {
     stroke-dashoffset: -14;
