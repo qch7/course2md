@@ -23,6 +23,7 @@ from .db import Database
 from .models import ArtifactRow, NoteVersionRow, TaskEventRow, TaskRow, WorkerRow
 
 DEFAULT_LEASE = 60.0
+UPLOAD_STALE_SECONDS = 24 * 3600.0  # 分块上传暂存超过这么久没有新分块，视为放弃
 
 # 节点与 Hub 之间的阶段约定版本：阶段拆分、输入输出或文件传输方式发生不兼容变化时加一。
 # 节点以能力 ``protocol:<版本>`` 声明自己遵循的版本，Hub 派发的每个阶段都要求同一版本，
@@ -430,6 +431,8 @@ class TaskQueue:
         """回收对象存储中不再被任何任务/产物/版本引用、且超过宽限期的对象文件。"""
         if not hasattr(self.store, "iter_digests") or not hasattr(self.store, "delete"):
             return 0
+        if hasattr(self.store, "prune_uploads"):
+            self.store.prune_uploads(UPLOAD_STALE_SECONDS, now)  # 上传中断后不再续传的残留分块
         cutoff = (_now() if now is None else now) - max(0.0, grace_seconds)
         live = self.referenced_digests()
         removed = 0

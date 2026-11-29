@@ -29,6 +29,21 @@
         "title": "AgentModelOptions",
         "type": "object"
       },
+      "AssembleBody": {
+        "properties": {
+          "parts": {
+            "maximum": 2048.0,
+            "minimum": 1.0,
+            "title": "Parts",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "parts"
+        ],
+        "title": "AssembleBody",
+        "type": "object"
+      },
       "AuthStatus": {
         "additionalProperties": true,
         "properties": {
@@ -6845,6 +6860,203 @@
           }
         },
         "summary": "上传产物文件（按内容摘要校验）",
+        "tags": [
+          "计算节点"
+        ]
+      }
+    },
+    "/api/v1/worker/blobs/{digest}/assemble": {
+      "post": {
+        "operationId": "assemble_blob_api_v1_worker_blobs__digest__assemble_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "digest",
+            "required": true,
+            "schema": {
+              "title": "Digest",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Authorization",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssembleBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Assemble Blob Api V1 Worker Blobs  Digest  Assemble Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "把已上传的分块拼成完整文件并校验摘要",
+        "tags": [
+          "计算节点"
+        ]
+      }
+    },
+    "/api/v1/worker/blobs/{digest}/parts": {
+      "get": {
+        "operationId": "blob_parts_api_v1_worker_blobs__digest__parts_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "digest",
+            "required": true,
+            "schema": {
+              "title": "Digest",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Authorization",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Blob Parts Api V1 Worker Blobs  Digest  Parts Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "已收到的分块，用于断点续传",
+        "tags": [
+          "计算节点"
+        ]
+      }
+    },
+    "/api/v1/worker/blobs/{digest}/parts/{index}": {
+      "put": {
+        "operationId": "upload_part_api_v1_worker_blobs__digest__parts__index__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "digest",
+            "required": true,
+            "schema": {
+              "title": "Digest",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "index",
+            "required": true,
+            "schema": {
+              "title": "Index",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-content-sha256",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Content-Sha256"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Authorization",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Upload Part Api V1 Worker Blobs  Digest  Parts  Index  Put",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "上传一个分块（可带 X-Content-SHA256 校验）",
         "tags": [
           "计算节点"
         ]

@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import threading
@@ -23,6 +24,16 @@ from ..core.queue import NODE_PROTOCOL, ClaimedTask, LeaseLost
 from ..storage import file_digest
 from ..util.job_refs import LOCAL_ONLY_DIRS, SCHEME, from_job_refs, job_refs, resolve_relative, to_job_refs
 from .runner import WorkerRunner
+
+# 超过这个大小的文件分块上传。每块 32 MB，远低于常见反向代理对单个请求体的限制（Cloudflare 免费版 100 MB）
+UPLOAD_CHUNK_BYTES = 32 * 1024 * 1024
+UPLOAD_PART_ATTEMPTS = 3
+PART_TIMEOUT = 300
+ASSEMBLE_TIMEOUT = 600  # Hub 拼接并校验整个文件，几百 MB 需要数秒到数十秒
+UPLOAD_PROGRESS_FRACTION = 0.3  # 上传主要发生在下载阶段之后，沿用下载阶段结束时的总进度
+
+# 上传进度回调：(已上传字节, 总字节)
+UploadProgress = Callable[[int, int], None]
 
 
 class HubError(RuntimeError):
@@ -173,13 +184,68 @@ class HttpTransport:
                 temp.unlink(missing_ok=True)
             return True
 
-    def upload(self, path: Path, digest: str) -> None:
+    def upload(self, path: Path, digest: str, progress: UploadProgress | None = None) -> None:
+        """上传一个文件。超过 UPLOAD_CHUNK_BYTES 的文件分块上传，其余一次传完。
+
+        分块是为了绕开反向代理对单个请求体的限制（例如 Cloudflare 免费版 100 MB），也让中断后可以续传。
+        """
         if self.session.head(self._url(f"blobs/{digest}"), timeout=self.timeout).status_code == 200:
+            return
+        size = path.stat().st_size
+        if size > UPLOAD_CHUNK_BYTES and self._upload_chunked(path, digest, size, progress):
             return
         with path.open("rb") as handle:
             self._call(
                 "PUT", f"blobs/{digest}", data=handle, timeout=600, headers={"Content-Type": "application/octet-stream"}
             )
+
+    def _received_parts(self, digest: str) -> dict[int, int] | None:
+        """Hub 已收到的分块；Hub 没有分块接口（旧版本）时返回 None。"""
+        response = self.session.get(self._url(f"blobs/{digest}/parts"), timeout=self.timeout)
+        if response.status_code == 404:
+            return None
+        if response.status_code == 401:
+            raise AuthError("节点令牌无效或已停用，请在 Hub 的计算服务页重新生成")
+        if response.status_code >= 400:
+            raise HubError(f"Hub 返回 {response.status_code}：{_detail(response)}")
+        return {int(index): int(size) for index, size in response.json()["parts"].items()}
+
+    def _upload_chunked(self, path: Path, digest: str, size: int, progress: UploadProgress | None) -> bool:
+        """分块上传并让 Hub 拼接校验。返回 False 表示 Hub 不支持分块，调用方改用整文件上传。"""
+        have = self._received_parts(digest)
+        if have is None:
+            return False
+        count = -(-size // UPLOAD_CHUNK_BYTES)
+        for _round in range(2):  # 第二轮用于拼接时发现 Hub 丢了分块（例如被清理）
+            with path.open("rb") as handle:
+                for index in range(count):
+                    length = min(UPLOAD_CHUNK_BYTES, size - index * UPLOAD_CHUNK_BYTES)
+                    if have.get(index) != length:
+                        handle.seek(index * UPLOAD_CHUNK_BYTES)
+                        self._put_part(digest, index, handle.read(length))
+                    if progress is not None:
+                        progress(min(size, (index + 1) * UPLOAD_CHUNK_BYTES), size)
+            response = self.session.post(
+                self._url(f"blobs/{digest}/assemble"), json={"parts": count}, timeout=ASSEMBLE_TIMEOUT
+            )
+            if response.status_code == 200:
+                return True
+            if response.status_code != 409:
+                raise HubError(f"拼接上传的文件失败（{response.status_code}）：{_detail(response)}")
+            have = self._received_parts(digest) or {}
+        raise HubError("分块上传后 Hub 仍缺少分块，请重试")
+
+    def _put_part(self, digest: str, index: int, data: bytes) -> None:
+        """上传一个分块，网络中断时退避重试；其余错误（鉴权、校验失败）直接抛出。"""
+        headers = {"Content-Type": "application/octet-stream", "X-Content-SHA256": hashlib.sha256(data).hexdigest()}
+        for attempt in range(UPLOAD_PART_ATTEMPTS):
+            try:
+                self._call("PUT", f"blobs/{digest}/parts/{index}", data=data, timeout=PART_TIMEOUT, headers=headers)
+                return
+            except requests.RequestException:
+                if attempt == UPLOAD_PART_ATTEMPTS - 1:
+                    raise
+                time.sleep(min(2.0**attempt, 10.0))
 
 
 def _detail(response: requests.Response) -> str:
@@ -283,13 +349,28 @@ class RemoteWorker(WorkerRunner):
         另一个任务提交了相同内容时，Hub 发布后会立即删除对象库里的上传副本，晚到的提交就会遇到这种情况。
         """
         refs = to_job_refs(output, root)
-        files = self.upload_outputs(task_id, root)
+
+        def report(name: str, done: int, total: int) -> None:
+            # 上传发生在阶段做完之后，几百 MB 的视频要传几分钟：把进度告诉 Hub，界面上才不会像卡住了
+            try:
+                self.http.progress(
+                    task_id,
+                    worker_id,
+                    "上传",
+                    UPLOAD_PROGRESS_FRACTION,
+                    f"上传到 Hub：{name}  {done / 1048576:.0f} / {total / 1048576:.0f} MB",
+                    done / total if total else None,
+                )
+            except Exception:  # noqa: BLE001  进度丢失不影响上传
+                pass
+
+        files = self.upload_outputs(task_id, root, report)
         try:
             return complete(task_id, worker_id, refs, warnings, model, files=files)
         except HubError as exc:
             if "尚未上传" not in str(exc):
                 raise
-            return complete(task_id, worker_id, refs, warnings, model, files=self.upload_outputs(task_id, root))
+            return complete(task_id, worker_id, refs, warnings, model, files=self.upload_outputs(task_id, root, report))
 
     @staticmethod
     def _cleanup_temp(root: Path) -> None:
@@ -357,14 +438,21 @@ class RemoteWorker(WorkerRunner):
             and path.relative_to(root).parts[0] not in LOCAL_ONLY_DIRS
         }
 
-    def upload_outputs(self, task_id: str, root: Path) -> dict[str, str]:
-        """上传本阶段新产生或修改的文件（不含 media、audio），返回 相对路径 → 摘要。"""
+    def upload_outputs(
+        self, task_id: str, root: Path, report: Callable[[str, int, int], None] | None = None
+    ) -> dict[str, str]:
+        """上传本阶段新产生或修改的文件（不含 media、audio），返回 相对路径 → 摘要。
+
+        report(文件名, 已上传字节, 总字节) 只在分块上传的大文件上被调用。
+        """
         before = self._before.get(task_id, {})
         files: dict[str, str] = {}
         for relative, digest in self._files(root).items():
             if before.get(relative) == digest:
                 continue
-            self.http.upload(root / relative, digest)
+            name = Path(relative).name
+            progress = (lambda done, total, name=name: report(name, done, total)) if report is not None else None
+            self.http.upload(root / relative, digest, progress)
             files[relative] = digest
         return files
 
