@@ -19,6 +19,7 @@ from course2md.jobs.bundle import export_bundle, import_bundle
 from course2md.refine.lesson import NotePair
 from course2md.resolvers import ResolverError
 from course2md.resolvers.base import MediaRef
+from course2md.stages import download as download_stage
 from course2md.stages import media as media_stage
 
 
@@ -49,7 +50,7 @@ def hubs(tmp_path, monkeypatch):
     monkeypatch.setattr(media_stage, "WhisperBackend", lambda cfg: SimpleNamespace(cfg=cfg, transcribe=transcribe))
     monkeypatch.setattr(media_stage.audio_mod, "prepare", lambda path, wav: (wav, 60))
     monkeypatch.setattr(media_stage.audio_mod, "read_wav", lambda path: [])
-    monkeypatch.setattr(media_stage, "get_resolver", get_resolver)
+    monkeypatch.setattr(download_stage, "get_resolver", get_resolver)
     monkeypatch.setattr(lesson, "build_note_pair", build_notes)
     monkeypatch.setenv("COURSE2MD_OUT_DIR", str(tmp_path / "src"))
     monkeypatch.setenv("COURSE2MD_API_KEY", "test-key")
@@ -105,12 +106,17 @@ def test_bundle_carries_stage_cache_only_when_asked(hubs):
         assert not any("/stages/" in name for name in archive.namelist())
     with zipfile.ZipFile(cached) as archive:
         names = set(archive.namelist())
-        assert {f"jobs/job-0/stages/{stage}.json" for stage in ("media", "output", "organize")} <= names
+        assert {f"jobs/job-0/stages/{stage}.json" for stage in ("download", "media", "output", "organize")} <= names
         media = archive.read("jobs/job-0/stages/media.json").decode("utf-8")
         # 来源 Hub 上的本机视频路径不外泄，只留任务目录内的占位
         assert str(hubs.tmp / "lecture.mp4") not in media and "job://media/lecture.mp4" in media
         manifest = json.loads(archive.read("bundle.json"))
-        assert [item["stage"] for item in manifest["jobs"][0]["stage_cache"]] == ["media", "output", "organize"]
+        assert [item["stage"] for item in manifest["jobs"][0]["stage_cache"]] == [
+            "download",
+            "media",
+            "output",
+            "organize",
+        ]
 
 
 def test_imported_stage_cache_lets_the_target_hub_rerun_from_organize(hubs):
@@ -120,7 +126,7 @@ def test_imported_stage_cache_lets_the_target_hub_rerun_from_organize(hubs):
     new_id = _import(hubs, bundle)
 
     tasks = hubs.dst.queue.tasks_for_job(new_id)
-    assert [task["stage"] for task in tasks] == ["media", "output", "organize"]
+    assert [task["stage"] for task in tasks] == ["download", "media", "output", "organize"]
     assert {task["worker_id"] for task in tasks} == {"imported"}
 
     # 目标 Hub 解析不了来源：只有复用导入的缓存才能完成，转写也不会重做
@@ -179,7 +185,7 @@ def test_stage_cache_pointing_outside_the_job_directory_is_ignored(hubs):
     assert len(result["imported"]) == 1
     assert any("任务目录以外" in message for message in result["warnings"])
     new_id = result["imported"][0]["id"]
-    assert [task["stage"] for task in hubs.dst.queue.tasks_for_job(new_id)] == ["media", "output"]
+    assert [task["stage"] for task in hubs.dst.queue.tasks_for_job(new_id)] == ["download", "media", "output"]
 
 
 def test_corrupted_stage_cache_rejects_the_bundle(hubs):
@@ -193,3 +199,31 @@ def test_corrupted_stage_cache_rejects_the_bundle(hubs):
     with pytest.raises(ValueError, match="阶段缓存校验失败"):
         import_bundle(hubs.dst, broken, owner="local", root=hubs.tmp / "dst")
     assert not hubs.dst.jobs
+
+
+def test_bundles_from_before_the_download_split_still_seed_the_download_stage(hubs):
+    """旧版本导出的包没有下载阶段：导入时从转写阶段的输出补出来，之后仍能只重跑整理。"""
+    job = _finished_job(hubs)
+    bundle, legacy = hubs.tmp / "cached.c2m.zip", hubs.tmp / "legacy.c2m.zip"
+    export_bundle(hubs.src, [job], bundle, include_cache=True)
+    with zipfile.ZipFile(bundle) as source:
+        members = {name: source.read(name) for name in source.namelist() if not name.endswith("stages/download.json")}
+    manifest = json.loads(members["bundle.json"])
+    manifest["jobs"][0]["stage_cache"] = [
+        item for item in manifest["jobs"][0]["stage_cache"] if item["stage"] != "download"
+    ]
+    members["bundle.json"] = json.dumps(manifest, ensure_ascii=False).encode("utf-8")
+    with zipfile.ZipFile(legacy, "w") as out:
+        for member, payload in members.items():
+            out.writestr(member, payload)
+
+    new_id = _import(hubs, legacy)
+    tasks = hubs.dst.queue.tasks_for_job(new_id)
+    assert [task["stage"] for task in tasks] == ["download", "media", "output", "organize"]
+
+    hubs.state.resolvable = False
+    transcribed = hubs.state.transcribe
+    response = hubs.dst_client.post(f"/api/v1/jobs/{new_id}/rerun", json={"from_stage": "organize", "agent": "dsh"})
+    assert response.status_code == 200, response.text
+    _wait(hubs.dst_client, new_id)
+    assert hubs.state.transcribe == transcribed

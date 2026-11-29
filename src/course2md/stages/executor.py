@@ -15,11 +15,12 @@ from urllib.parse import unquote, urlparse
 from markdown_it import MarkdownIt
 
 from ..errors import rebuild_error
-from .artifacts import FrameSet, Notes, TranscriptFiles
+from .artifacts import FrameSet, MediaFile, Notes, TranscriptFiles
 from .base import Cancelled, Stage, StageContext
+from .cleanup import CleanupStage
 from .codec import decode, encode, options_to_dict
 from .dispatch import cache_key, requires_for
-from .registry import STAGE_LABELS, stage_label, stage_type
+from .registry import STAGE_LABELS, StageType, stage_label, stage_type
 
 if TYPE_CHECKING:
     from threading import Event
@@ -93,20 +94,11 @@ class QueueExecutor:
                 ctx.warn(warning)
             self._remember_anchor(stage.name, task)
             return decode(self.queue.output(task))
-        if stage.name in self.reuse:
-            previous = self.queue.find_reusable(key, job_id=self.job_id, owner_id=self.owner_id)
-            if previous is not None and self._usable(previous):
-                ctx.progress(
-                    stage_label(stage.name),
-                    previous["progress"]["fraction"],
-                    f"复用之前的{stage_label(stage.name)}结果",
-                    None,
-                )
-                for warning in previous["warnings"]:
-                    ctx.warn(warning)
-                self._remember_anchor(stage.name, previous)
-                return decode(self.queue.output(previous))
         declared = stage_type(stage.name)
+        if stage.name in self.reuse:
+            reused = self._reuse(declared, ctx, key, options, encoded)
+            if reused is not None:
+                return reused[0]
         if declared.hub_only:
             started_at = time.time()
             before_warnings = len(ctx.warnings)
@@ -164,6 +156,52 @@ class QueueExecutor:
             ctx.warn(warning)
         self._remember_anchor(stage.name, task)
         return decode(self.queue.output(task))
+
+    def _reuse(
+        self, declared: StageType, ctx: StageContext, key: str, options: dict[str, Any], encoded: Any
+    ) -> tuple[Any] | None:
+        """按缓存键复用本任务或同一用户之前的输出；命中返回只含输出的元组，否则 None。
+
+        新键没有命中时，再按阶段声明的旧键认领拆分前登记的记录（见 :meth:`BaseStage.legacy_cache_key`），
+        已有课次只换 Agent 重新整理时不必重新下载、转写。
+        """
+        previous = self.queue.find_reusable(key, job_id=self.job_id, owner_id=self.owner_id)
+        legacy = False
+        if previous is None:
+            legacy_key = declared.legacy_cache_key(options)
+            if legacy_key:
+                previous = self.queue.find_reusable(legacy_key, job_id=self.job_id, owner_id=self.owner_id)
+                legacy = previous is not None
+        if previous is None:
+            return None
+        try:
+            stored = decode(self.queue.output(previous))
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        output = declared.from_legacy(stored) if legacy else stored
+        if not _cached_files_exist(output):
+            return None
+        label = declared.display_name()
+        ctx.progress(label, previous["progress"]["fraction"], f"复用之前的{label}结果", None)
+        for warning in previous["warnings"]:
+            ctx.warn(warning)
+        self._remember_anchor(declared.name, previous)
+        if legacy and output is not stored:
+            # 登记到新键下，下一次直接命中，阶段历史里也能看到这一步
+            self.queue.record_hub_task(
+                self.job_id,
+                declared.name,
+                {"options": options, "inputs": encoded, "run_id": self.run_id},
+                encode(output),
+                cache_key=key,
+                warnings=list(previous["warnings"]),
+                model=declared.model(ctx.options),
+                owner_id=self.owner_id,
+                started_at=previous["started_at"],
+                finished_at=previous["finished_at"],
+                worker_id=previous["worker_id"] or "hub",
+            )
+        return (output,)
 
     def _remember_anchor(self, name: str, task: dict[str, Any]) -> None:
         if stage_type(name).anchors_node:
@@ -223,18 +261,9 @@ class QueueExecutor:
             time.sleep(self.poll_interval)
 
     def cleanup(self, ctx: StageContext, media: Any) -> None:
-        if self.media_worker and any(item.remote for item in media.files):
-            self.queue.enqueue(
-                self.job_id,
-                "cleanup",
-                {
-                    "options": options_to_dict(ctx.options),
-                    "inputs": encode(media),
-                    "run_id": self.run_id,
-                },
-                affinity=self.media_worker,
-                owner_id=self.owner_id,
-            )
+        """视频保存在 Hub 上，清理在 Hub 本机完成并记录成一条阶段历史。"""
+        if any(item.remote for item in media.files):
+            self.run(CleanupStage(), ctx, media)
 
 
 def rebuild_task_error(task: dict[str, Any]) -> Exception:
@@ -251,6 +280,9 @@ def _cached_files_exist(output: Any) -> bool:
     """转写正文保存在 JSON 中，可不依赖原视频；截图、笔记等必须仍可读取。"""
     if isinstance(output, list):
         return all(_cached_files_exist(item) for item in output)
+    if isinstance(output, MediaFile):
+        # 下载阶段的价值就是这份视频：已被清理时必须重新下载，不能当作缓存命中
+        return not output.remote or output.path.is_file()
     if isinstance(output, FrameSet):
         return all(frame.path.is_file() for frame in output.frames) and (output.index is None or output.index.is_file())
     if isinstance(output, TranscriptFiles):
@@ -258,26 +290,32 @@ def _cached_files_exist(output: Any) -> bool:
             output.meta_path is None or output.meta_path.is_file()
         )
     if isinstance(output, Notes):
-        if not output.detailed.is_file() or not output.brief.is_file():
-            return False
-        if output.workspace is not None and (
-            not (output.workspace / "context.json").is_file()
-            or not any(
-                (output.workspace / name).is_file()
-                for name in ("lesson.current.json", "lesson.reviewed.json", "lesson.json")
-            )
-        ):
-            return False
-        markdown = MarkdownIt("commonmark")
-        for note in (output.detailed, output.brief):
-            for block in markdown.parse(note.read_text(encoding="utf-8")):
-                for token in block.children or []:
-                    if token.type == "image":
-                        address = urlparse(str(token.attrGet("src") or ""))
-                        if not address.scheme and not address.netloc:
-                            path = note.parent / Path(unquote(address.path))
-                            if not path.is_file():
-                                return False
+        return _notes_usable(output)
+    return True
+
+
+def _notes_usable(output: Notes) -> bool:
+    """两版笔记、Agent 工作区与笔记里引用的本地图片都还在。"""
+    if not output.detailed.is_file() or not output.brief.is_file():
+        return False
+    if output.workspace is not None and (
+        not (output.workspace / "context.json").is_file()
+        or not any(
+            (output.workspace / name).is_file()
+            for name in ("lesson.current.json", "lesson.reviewed.json", "lesson.json")
+        )
+    ):
+        return False
+    markdown = MarkdownIt("commonmark")
+    for note in (output.detailed, output.brief):
+        for block in markdown.parse(note.read_text(encoding="utf-8")):
+            for token in block.children or []:
+                if token.type == "image":
+                    address = urlparse(str(token.attrGet("src") or ""))
+                    if not address.scheme and not address.netloc:
+                        path = note.parent / Path(unquote(address.path))
+                        if not path.is_file():
+                            return False
     return True
 
 

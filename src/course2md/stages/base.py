@@ -103,6 +103,19 @@ class BaseStage(Generic[In, Out]):
         """记录在产物上的生成模型，空串表示不涉及模型。"""
         return ""
 
+    @classmethod
+    def legacy_cache_key(cls, options: dict[str, Any]) -> str | None:
+        """阶段拆分或改键之前，同一份结果登记的缓存键；没有历史包袱的阶段返回 None。
+
+        执行器在新键没有命中时会按它认领旧记录，已有课次因此不必从头重跑。
+        """
+        return None
+
+    @classmethod
+    def from_legacy(cls, output: Any) -> Any:
+        """把按旧键找到的旧输出转换成本阶段的输出。返回的对象与传入的不同时，执行器会把它登记到新键下。"""
+        return output
+
     def resources(self) -> dict[str, Any]:
         """运行后留给节点复用的资源，下次 :meth:`create` 时原样传回。"""
         return {}

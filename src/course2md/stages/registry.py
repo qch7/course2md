@@ -10,6 +10,7 @@ from typing import Any
 from .base import BaseStage
 from .chat import ChatStage
 from .cleanup import CleanupStage
+from .download import DownloadStage
 from .frames import FramesStage
 from .media import MediaStage
 from .organize import OrganizeStage
@@ -20,6 +21,7 @@ from .sessions import SessionsStage
 StageType = type[BaseStage[Any, Any]]
 
 _STAGES: tuple[StageType, ...] = (
+    DownloadStage,
     MediaStage,
     FramesStage,
     ProofreadStage,
@@ -35,7 +37,7 @@ if len(STAGE_TYPES) != len(_STAGES):
     raise RuntimeError("阶段名重复")
 
 # 可以从中途重新运行的主流程阶段，按执行顺序
-PIPELINE_STAGES: tuple[str, ...] = ("media", "frames", "proofread", "output", "organize")
+PIPELINE_STAGES: tuple[str, ...] = ("download", "media", "frames", "proofread", "output", "organize")
 
 
 def stage_type(name: str) -> StageType:

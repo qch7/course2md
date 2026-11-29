@@ -2637,7 +2637,7 @@ export interface components {
       detail?: boolean | null;
       /**
        * From Stage
-       * @description 从哪个阶段重新运行：media、frames、proofread、output、organize
+       * @description 从哪个阶段重新运行：download、media、frames、proofread、output、organize
        * @default organize
        */
       from_stage: string;

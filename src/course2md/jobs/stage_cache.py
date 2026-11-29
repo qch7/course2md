@@ -94,6 +94,8 @@ def _media_files(value: Any) -> Iterator[MediaFile]:
             yield item.media
     elif isinstance(value, Transcript):
         yield value.media
+    elif isinstance(value, MediaFile):
+        yield value
 
 
 def _paths(value: Any) -> Iterator[Path]:
@@ -155,6 +157,15 @@ def _number(value: Any) -> float | None:
     return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
 
 
+def _derive_download(outputs: dict[str, tuple[dict[str, Any], Any]]) -> None:
+    """旧版本导出的包没有下载阶段（当时下载与转写同属 media 阶段）：从转写阶段的输出里补出视频列表。"""
+    if "download" in outputs or "media" not in outputs:
+        return
+    meta, media = outputs["media"]
+    if isinstance(media, MediaOutput):
+        outputs["download"] = ({**meta, "stage": "download", "model": ""}, list(media.files))
+
+
 def restore_stage_cache(
     manager: JobManager, job: Job, entries: list[tuple[dict[str, Any], Any]], *, replace: bool = False
 ) -> tuple[list[str], list[str]]:
@@ -184,6 +195,7 @@ def restore_stage_cache(
             warnings.append(f"阶段缓存「{stage}」引用了任务目录以外的路径，已忽略")
             continue
         outputs[stage] = (meta, output)
+    _derive_download(outputs)
     if replace:
         queue.discard_job(job.id)
     executor = _SeedExecutor(manager, job, outputs)

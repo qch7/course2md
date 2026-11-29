@@ -18,6 +18,7 @@ from typing import Any
 from .agents import AgentOutput
 from .resolvers import public_source
 from .stages import (
+    DownloadStage,
     Executor,
     FramesStage,
     LocalExecutor,
@@ -69,8 +70,11 @@ def run_stages(ctx: StageContext, executor: Executor, result: JobResult) -> Medi
     options = ctx.options
     timed = ctx.progress
 
-    # 媒体：解析、下载、抽音频、转写
-    media = executor.run(MediaStage(), ctx, None)
+    # 下载：解析来源并把视频存进任务目录
+    files = executor.run(DownloadStage(), ctx, None)
+
+    # 转写：抽音频并转写
+    media = executor.run(MediaStage(), ctx, files)
     transcripts = media.transcripts
     primary = select_primary(transcripts)
     result.primary_media = primary.stem

@@ -14,6 +14,7 @@ from course2md.frames.sampling import Frame
 from course2md.refine.lesson import NotePair
 from course2md.resolvers.base import MediaRef
 from course2md.stages import Cancelled
+from course2md.stages import download as download_stage
 from course2md.stages import media as media_stage
 from course2md.stages.options import JobOptions
 
@@ -31,7 +32,7 @@ def media_pipeline(tmp_path, monkeypatch):
         ]
     )
     backend = SimpleNamespace(transcribe=lambda samples: next(texts))
-    monkeypatch.setattr(media_stage, "get_resolver", lambda source: SimpleNamespace(resolve=lambda *args: refs))
+    monkeypatch.setattr(download_stage, "get_resolver", lambda source: SimpleNamespace(resolve=lambda *args: refs))
     monkeypatch.setattr(media_stage, "WhisperBackend", lambda cfg: backend)
     monkeypatch.setattr(media_stage.audio_mod, "prepare", lambda path, wav: (wav, 120))
     monkeypatch.setattr(media_stage.audio_mod, "read_wav", lambda path: [])
@@ -108,7 +109,7 @@ def test_agent_uses_primary_audio_and_keeps_frames_from_both_views(media_pipelin
 
 def test_empty_audio_stops_before_note_generation(tmp_path, monkeypatch):
     ref = MediaRef(str(tmp_path / "silent.mp4"), "silent.mp4")
-    monkeypatch.setattr(media_stage, "get_resolver", lambda source: SimpleNamespace(resolve=lambda *args: [ref]))
+    monkeypatch.setattr(download_stage, "get_resolver", lambda source: SimpleNamespace(resolve=lambda *args: [ref]))
     monkeypatch.setattr(media_stage, "WhisperBackend", lambda cfg: SimpleNamespace(transcribe=lambda samples: []))
     monkeypatch.setattr(media_stage.audio_mod, "prepare", lambda path, wav: (wav, 120))
     monkeypatch.setattr(media_stage.audio_mod, "read_wav", lambda path: [])
@@ -157,8 +158,8 @@ def test_download_cleanup_waits_for_successful_outputs(media_pipeline, monkeypat
 
     media_pipeline.delete_video = True
     ref = MediaRef("https://example.com/video", "download.mp4", view=1)
-    monkeypatch.setattr(media_stage, "get_resolver", lambda source: SimpleNamespace(resolve=lambda *args: [ref]))
-    monkeypatch.setattr(media_stage, "download", lambda ref, dest, **kwargs: dest.write_bytes(b"download"))
+    monkeypatch.setattr(download_stage, "get_resolver", lambda source: SimpleNamespace(resolve=lambda *args: [ref]))
+    monkeypatch.setattr(download_stage, "download", lambda ref, dest, **kwargs: dest.write_bytes(b"download"))
     cancel = threading.Event()
 
     def build(*args, **kwargs):

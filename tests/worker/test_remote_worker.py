@@ -14,6 +14,7 @@ from course2md.hub.app import create_app
 from course2md.jobs import manager as server
 from course2md.refine.lesson import NotePair
 from course2md.resolvers.base import MediaRef
+from course2md.stages import download as download_stage
 from course2md.stages import media as media_stage
 from course2md.util.job_refs import from_job_refs, to_job_refs
 from course2md.worker.client import HttpTransport, HubError, RemoteWorker
@@ -29,10 +30,12 @@ def deployment(tmp_path, monkeypatch):
     seen = {}
 
     def resolve(*args):
-        video = node_dir / "videos" / "lecture.mp4"  # 远程来源：由节点下载，Hub 上没有这个文件
-        video.parent.mkdir(parents=True, exist_ok=True)
-        video.write_bytes(b"video")
-        return [MediaRef(str(video), "lecture.mp4", view=1)]
+        return [MediaRef("https://cdn.example/lecture.mp4", "lecture.mp4", view=1)]  # 远程来源：由节点下载
+
+    def fetch(ref, dest, **kwargs):
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(b"video")
+        return dest
 
     def extract(media, out_dir, prefix, **kwargs):
         path = out_dir / f"{prefix}00-00-05.jpg"
@@ -46,13 +49,19 @@ def deployment(tmp_path, monkeypatch):
 
     monkeypatch.setattr("course2md.agents.dsh.dsh_prefix", list)
     monkeypatch.setattr("course2md.agents.codex.codex_prefix", list)
-    monkeypatch.setattr(media_stage, "get_resolver", lambda source: SimpleNamespace(resolve=resolve))
+    monkeypatch.setattr(download_stage, "get_resolver", lambda source: SimpleNamespace(resolve=resolve))
+    monkeypatch.setattr(download_stage, "download", fetch)
     monkeypatch.setattr(
         media_stage,
         "WhisperBackend",
         lambda cfg: SimpleNamespace(cfg=cfg, transcribe=lambda samples: [Segment(0, 2, "节点上转写。")]),
     )
-    monkeypatch.setattr(media_stage.audio_mod, "prepare", lambda path, wav: (wav, 60))
+
+    def prepare(path, wav):
+        assert path.read_bytes() == b"video"  # 转写节点从 Hub 取回了下载阶段保存的视频
+        return wav, 60
+
+    monkeypatch.setattr(media_stage.audio_mod, "prepare", prepare)
     monkeypatch.setattr(media_stage.audio_mod, "read_wav", lambda path: [])
     monkeypatch.setattr(frames, "extract", extract)
     monkeypatch.setattr(
@@ -119,7 +128,8 @@ def test_remote_node_transcribes_and_files_return_to_hub(deployment):
         task["stage"]: task
         for task in requests.get(f"{deployment.base}/api/v1/jobs/{job['id']}/tasks", timeout=5).json()["tasks"]
     }
-    assert tasks["media"]["worker_id"] == tasks["frames"]["worker_id"] == deployment.worker_id
+    assert tasks["download"]["worker_id"] == tasks["media"]["worker_id"] == deployment.worker_id
+    assert tasks["frames"]["worker_id"] == deployment.worker_id
     assert tasks["organize"]["worker_id"] == deployment.worker_id
     assert tasks["output"]["worker_id"] == "hub"
 
@@ -127,8 +137,10 @@ def test_remote_node_transcribes_and_files_return_to_hub(deployment):
     assert (hub_job / "frames" / "lecture_00-00-05.jpg").read_bytes() == b"jpeg-from-node"
     assert (hub_job / "notes" / "lecture.notes.md").read_text(encoding="utf-8") == "# 详细版\n"
     assert "节点上转写" in (hub_job / "lecture.srt").read_text(encoding="utf-8")
-    assert not (hub_job / "media").exists()  # 视频留在节点上
+    # 下载的视频由 Hub 保存，节点上的副本是临时的
+    assert (hub_job / "media" / "lecture.mp4").read_bytes() == b"video"
     node_job = deployment.node_dir / job["id"]
+    assert not (node_job / "media").exists()
     assert all(str(path).startswith(str(node_job)) for path in deployment.seen["frames"])
     # 节点完成并回传后，临时下载/生成的 frames 与 notes 应立即清理，不长期堆积在节点上
     assert not (node_job / "frames").exists()

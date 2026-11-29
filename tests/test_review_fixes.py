@@ -120,9 +120,9 @@ def test_transcription_stops_between_segments():
 
 def test_unknown_format_fails_before_any_work(tmp_path, monkeypatch):
     from course2md import pipeline
-    from course2md.stages import media as media_stage
+    from course2md.stages import download as download_stage
 
-    monkeypatch.setattr(media_stage, "get_resolver", lambda source: pytest.fail("不应开始解析"))
+    monkeypatch.setattr(download_stage, "get_resolver", lambda source: pytest.fail("不应开始解析"))
     with pytest.raises(ValueError, match="docx"):
         pipeline.run_job(JobOptions(source="x.mp4", out_dir=tmp_path, formats=("srt", "docx")))
 

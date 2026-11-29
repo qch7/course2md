@@ -119,10 +119,10 @@ def test_every_stage_declares_its_scheduling_contract():
         assert issubclass(stage, BaseStage)
         assert stage.name == name
         assert STAGE_LABELS[name] and STAGE_LABELS[name] != name, f"{name} 缺少中文展示名"
-    anchors = [name for name, stage in STAGE_TYPES.items() if stage.anchors_node]
-    assert anchors == ["media"]
-    assert [name for name, stage in STAGE_TYPES.items() if stage.pinned_to_anchor] == ["frames"]
-    assert [name for name, stage in STAGE_TYPES.items() if stage.hub_only] == ["output"]
+    # 视频统一存放在 Hub，内置阶段都不需要绑定到某个节点
+    assert [name for name, stage in STAGE_TYPES.items() if stage.anchors_node] == []
+    assert [name for name, stage in STAGE_TYPES.items() if stage.pinned_to_anchor] == []
+    assert [name for name, stage in STAGE_TYPES.items() if stage.hub_only] == ["output", "cleanup"]
 
 
 def test_cache_key_only_depends_on_declared_options(tmp_path):
@@ -137,14 +137,26 @@ def test_cache_key_only_depends_on_declared_options(tmp_path):
     assert output_model("unknown-stage", base) == ""
 
 
-def test_pinned_stage_fallback_adds_source_capabilities(tmp_path):
+def test_only_local_videos_pin_stages_to_the_hub_machine(tmp_path):
+    from course2md.stages.artifacts import MediaFile, Transcript
+    from course2md.stages.download import DownloadStage
     from course2md.stages.frames import FramesStage
+    from course2md.stages.media import MediaStage
 
     video = tmp_path / "lecture.mp4"
     video.write_bytes(b"video")
     options = JobOptions(source=str(video), out_dir=tmp_path)
-    assert FramesStage.requires(options) == ["frames"]
-    assert FramesStage.fallback_requires(options) == ["frames", "hub", "resolver:local"]
+    downloaded = MediaFile(path=tmp_path / "media" / "a.mp4", name="a.mp4", remote=True)
+    imported = MediaFile(path=video, name="lecture.mp4", remote=False)
+
+    def transcript(media):
+        return Transcript(stem="a", media=media, duration=60.0, segments=[])
+
+    assert DownloadStage.requires(options) == ["resolver:local", "hub"]
+    assert MediaStage.requires(options, [downloaded]) == ["asr"]
+    assert MediaStage.requires(options, [imported]) == ["asr", "hub"]
+    assert FramesStage.requires(options, [transcript(downloaded)]) == ["frames"]
+    assert FramesStage.requires(options, [transcript(imported)]) == ["frames", "hub"]
 
 
 def test_business_errors_round_trip_by_name():

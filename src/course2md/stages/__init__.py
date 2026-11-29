@@ -1,6 +1,7 @@
 """流水线阶段。
 
-- media：解析、下载、抽音频、转写。来源 → MediaFile、Transcript
+- download：解析来源、下载视频。来源 → MediaFile
+- media：抽音频、转写。MediaFile → MediaFile、Transcript
 - frames：全课扫描、筛选截图、索引。Transcript → FrameSet
 - proofread：AI 校对。Transcript → Transcript
 - output：写出各格式转写文件与元信息。Transcript → TranscriptFiles
@@ -11,6 +12,7 @@
 
 from .artifacts import ARTIFACT_VERSION, FrameSet, MediaFile, Notes, Transcript, TranscriptFiles, load_artifact
 from .base import Cancelled, Stage, StageContext
+from .download import DownloadStage
 from .executor import Executor, LocalExecutor
 from .frames import FramesStage
 from .media import MediaOutput, MediaStage, select_primary
@@ -22,6 +24,7 @@ __all__ = [
     "ARTIFACT_VERSION",
     "TRANSCRIPT_FORMATS",
     "Cancelled",
+    "DownloadStage",
     "Executor",
     "FrameSet",
     "FramesStage",

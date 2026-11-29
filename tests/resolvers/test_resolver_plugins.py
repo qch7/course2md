@@ -103,6 +103,7 @@ def test_pipeline_uses_plugin_primary_flag(plugins, tmp_path, monkeypatch):
     from course2md import pipeline
     from course2md.asr.formats import Segment
     from course2md.resolvers.base import MediaRef
+    from course2md.stages import download as download_stage
     from course2md.stages import media as media_stage
 
     media = []
@@ -122,7 +123,7 @@ def test_pipeline_uses_plugin_primary_flag(plugins, tmp_path, monkeypatch):
         def transcribe(self, samples):
             return [Segment(0, 5, "讲课内容")]
 
-    monkeypatch.setattr(media_stage, "get_resolver", lambda source: Fake())
+    monkeypatch.setattr(download_stage, "get_resolver", lambda source: Fake())
     monkeypatch.setattr(media_stage, "WhisperBackend", Backend)
     monkeypatch.setattr(media_stage.audio_mod, "prepare", lambda media_path, wav: (wav, 60.0))
     monkeypatch.setattr(media_stage.audio_mod, "read_wav", lambda wav: None)

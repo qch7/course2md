@@ -109,7 +109,7 @@
 ### 1.10 阶段 4：独立 Worker
 
 - 节点接口 `/api/v1/worker/*`（注册、心跳、领取、续约、进度、运行输出、文件下载、产物上传、完成、失败、退出），节点令牌鉴权（只存 SHA-256），不受本地页面来源检查限制。令牌由 `course2md worker-token`、`POST /api/v1/workers` 生成，`DELETE /api/v1/workers/{id}` 停用。
-- `course2md worker`：`HttpTransport` + `RemoteWorker`（复用 `WorkerRunner`）。每个任务一个本地目录；路径以 `job://相对路径` 在 Hub 与节点之间转换；执行前下载输入中引用的 Hub 文件，执行后上传本阶段新产生的文件（`media/`、`audio/` 留在节点），Hub 校验摘要后写回任务目录。
+- `course2md worker`：`HttpTransport` + `RemoteWorker`（复用 `WorkerRunner`）。每个任务一个本地目录；路径以 `job://相对路径` 在 Hub 与节点之间转换；执行前下载输入中引用的 Hub 文件，执行后上传本阶段新产生的文件（`audio/` 留在节点；`media/` 视频也上传到 Hub 统一保存），Hub 校验摘要后写回任务目录。
 - 派发规则：本地文件来源需要 `hub` 能力（只由内置节点处理）；画面阶段绑定执行媒体阶段的节点；输出阶段需要 `hub`；整理可由具备 `agent:<名称>` 或 `llm-api` 的远程节点执行，笔记与配图随结果回传。
 - 测试模拟「服务器 Hub（只有 hub 能力）+ 个人电脑节点」：转写、画面、整理在节点完成，截图与笔记回到 Hub，视频不离开节点；命令行实测节点注册与能力上报。
 - 当时的限制（已在 1.15 修复）：课程对话在 Hub 进程内运行；节点上下载的视频需要手动清理。

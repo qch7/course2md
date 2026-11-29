@@ -13,6 +13,7 @@ from course2md.hub.app import create_app
 from course2md.jobs import manager as server
 from course2md.refine.lesson import NotePair
 from course2md.resolvers.base import MediaRef
+from course2md.stages import download as download_stage
 from course2md.stages import media as media_stage
 
 
@@ -38,7 +39,7 @@ def local_app(tmp_path, monkeypatch):
     monkeypatch.setattr(media_stage.audio_mod, "prepare", lambda path, wav: (wav, 60))
     monkeypatch.setattr(media_stage.audio_mod, "read_wav", lambda path: [])
     monkeypatch.setattr(
-        media_stage,
+        download_stage,
         "get_resolver",
         lambda source: SimpleNamespace(resolve=lambda *args: [MediaRef(str(video), "lecture.mp4", view=1)]),
     )
@@ -79,9 +80,10 @@ def test_job_runs_through_builtin_worker_and_reruns_organize(local_app):
     job_id = response.json()["id"]
     _wait(client, job_id)
     tasks = client.get(f"/api/v1/jobs/{job_id}/tasks").json()["tasks"]
-    assert [task["stage"] for task in tasks] == ["media", "output", "organize"]
+    assert [task["stage"] for task in tasks] == ["download", "media", "output", "organize"]
     assert all("payload" not in task for task in tasks)
     assert {task["stage"]: task["worker_id"] for task in tasks} == {
+        "download": "builtin",
         "media": "builtin",
         "output": "hub",
         "organize": "builtin",
@@ -94,7 +96,7 @@ def test_job_runs_through_builtin_worker_and_reruns_organize(local_app):
     assert client.calls["notes"] == ["builtin", "dsh"]
     assert job["agent"] == "dsh"
     tasks = client.get(f"/api/v1/jobs/{job_id}/tasks").json()["tasks"]
-    assert [task["stage"] for task in tasks] == ["media", "output", "organize", "organize"]
+    assert [task["stage"] for task in tasks] == ["download", "media", "output", "organize", "organize"]
 
 
 def test_rerun_validates_stage_and_state(local_app):

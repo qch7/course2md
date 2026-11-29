@@ -282,7 +282,7 @@ def default_formats() -> tuple[str, ...]:
 
 
 def default_worker_cache_days() -> int:
-    """节点本地视频缓存自动清理天数；0 表示不按时间自动清理。"""
+    """节点本地遗留工作文件的自动清理天数；0 表示不按时间自动清理。"""
     try:
         return max(0, int(env("COURSE2MD_WORKER_CACHE_DAYS", "7")))
     except ValueError:

@@ -17,6 +17,7 @@ export const statusNames: Record<string, string> = {
 };
 
 export const stageNames: Record<string, string> = {
+  download: "下载",
   media: "转写",
   frames: "画面",
   proofread: "校对",
