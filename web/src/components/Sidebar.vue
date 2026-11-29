@@ -11,7 +11,7 @@ import { dropJob, isBusy, store } from "@/stores/jobs";
 import { isAdmin, session } from "@/stores/session";
 import { cycleTheme, theme, themeLabels } from "@/stores/theme";
 import { showError, toast, ui } from "@/stores/ui";
-import { agentName, sessionLabel, statusNames } from "@/utils/format";
+import { agentName, jobStatus, sessionLabel } from "@/utils/format";
 
 const route = useRoute();
 const router = useRouter();
@@ -240,7 +240,7 @@ async function removeGroup(group: Group): Promise<void> {
               </span>
               <span class="info">
                 <i class="status-dot"></i>{{ agentName(job.agent) }} ·
-                {{ statusNames[job.status ?? ""] ?? job.status }}
+                {{ jobStatus(job) }}
               </span>
             </button>
           </div>

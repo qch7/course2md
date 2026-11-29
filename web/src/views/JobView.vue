@@ -10,7 +10,7 @@ import StagesPanel from "@/components/StagesPanel.vue";
 import VersionsPanel from "@/components/VersionsPanel.vue";
 import { absorb, isBusy, setSelected, store, watchJob } from "@/stores/jobs";
 import { showError, toast, ui } from "@/stores/ui";
-import { agentName, backendLabel, statusNames } from "@/utils/format";
+import { agentName, backendLabel, jobStatus } from "@/utils/format";
 
 const props = defineProps<{ jobId: string }>();
 const router = useRouter();
@@ -238,7 +238,7 @@ onBeforeUnmount(() => {
             {{
               busy
                 ? `${job.stage} · ${Math.round((job.progress ?? 0) * 100)}%`
-                : statusNames[job.status ?? ""]
+                : jobStatus(job)
             }}
           </span>
         </div>

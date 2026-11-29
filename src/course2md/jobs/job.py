@@ -130,6 +130,7 @@ class Job:
                 "messages": [{**message, "html": self._message_html(message)} for message in self.messages],
                 "pending_messages": self.pending_messages,
                 "revision": self.revision,
+                "until": self.options.until if self.options else "organize",
                 "can_chat": bool(
                     self.options
                     and self.options.ai

@@ -66,6 +66,7 @@ class Job(_Model):
     pending_messages: int = 0
     revision: int = 0
     can_chat: bool = False
+    until: str = "organize"
 
 
 class ExistingResult(_Model):

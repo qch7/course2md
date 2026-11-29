@@ -57,6 +57,10 @@ class CreateJobRequest(_Body):
     keep_audio: bool | None = None
     delete_video: bool | None = Field(None, description="成功后清理本任务下载的视频")
     overwrite: bool | None = Field(None, description="确认覆盖已有的整理结果")
+    until: str | None = Field(
+        None,
+        description="运行到哪个阶段为止（含该阶段）：download、media、frames、proofread、output、organize；默认跑完",
+    )
 
 
 class MessageRequest(_Body):
@@ -73,6 +77,7 @@ class RerunRequest(_Body):
     agent_model: str | None = None
     llm_model: str | None = Field(None, description="换用的内置整理 / 校对模型")
     detail: bool | None = None
+    until: str | None = Field(None, description="运行到哪个阶段为止（含该阶段）；默认跑到整理")
 
 
 class WorkerTokenRequest(_Body):

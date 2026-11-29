@@ -337,3 +337,39 @@
   text-align: center;
   animation: settle-in 0.7s 0.25s var(--ease) both;
 }
+.stage-slider {
+  display: flex;
+  flex: 1 1 220px;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 190px;
+  max-width: 300px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.stage-slider-title {
+  color: var(--ink);
+  font-size: 12px;
+}
+.stage-slider input[type="range"] {
+  width: 100%;
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+}
+.stage-ticks {
+  display: flex;
+  justify-content: space-between;
+  color: var(--faint);
+  font-size: 10px;
+  font-style: normal;
+}
+.stage-ticks i {
+  font-style: normal;
+}
+.stage-ticks i.passed {
+  color: var(--accent);
+}
+.stage-ticks i.skipped {
+  text-decoration: line-through;
+  opacity: 0.6;
+}

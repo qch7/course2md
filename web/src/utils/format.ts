@@ -25,6 +25,38 @@ export const stageNames: Record<string, string> = {
   organize: "整理",
 };
 
+/** 流水线阶段的执行顺序，与后端 PIPELINE_STAGES 一致。 */
+export const stageOrder = ["download", "media", "frames", "proofread", "output", "organize"] as const;
+
+export function stageIndex(stage: string): number {
+  return (stageOrder as readonly string[]).indexOf(stage);
+}
+
+/** 只处理到某个阶段就停下的课次，完成后显示的状态。 */
+const partialNames: Record<string, string> = {
+  download: "已下载",
+  media: "已转写",
+  frames: "已抽帧",
+  proofread: "已校对",
+  output: "已输出转写",
+};
+
+/** 停在整理之前、还可以继续处理的课次。 */
+export function isPartial(job: { status?: string; until?: string }): boolean {
+  return job.status === "done" && Boolean(job.until) && job.until !== "organize";
+}
+
+/** 继续处理时的起始阶段：停下的阶段之后的那一个。 */
+export function nextStage(until: string | undefined): string {
+  const index = stageIndex(until ?? "organize");
+  return stageOrder[Math.min(index + 1, stageOrder.length - 1)];
+}
+
+export function jobStatus(job: { status?: string; until?: string }): string {
+  if (isPartial(job)) return partialNames[job.until ?? ""] ?? statusNames.done;
+  return statusNames[job.status ?? ""] ?? job.status ?? "";
+}
+
 export function agentName(name: string | undefined): string {
   return agentNames[name ?? ""] ?? name ?? "";
 }

@@ -112,3 +112,51 @@ def test_rerun_validates_stage_and_state(local_app):
     response = client.post(f"/api/v1/jobs/{job_id}/rerun", json={"from_stage": "render"})
     assert response.status_code == 400 and "from_stage" in response.json()["error"]
     assert client.post("/api/v1/jobs/missing/rerun", json={}).status_code == 404
+
+
+def test_job_can_stop_after_download_and_continue_later(local_app):
+    client = local_app
+    response = client.post(
+        "/api/v1/jobs",
+        json={
+            "source": "lecture.mp4",
+            "agent": "none",
+            "proofread": False,
+            "frames": False,
+            "until": "download",
+            "delete_video": True,
+        },
+    )
+    assert response.status_code == 200, response.text
+    job_id = response.json()["id"]
+    job = _wait(client, job_id)
+    assert job["until"] == "download"
+    assert "已完成到「下载」阶段" in job["message"]
+    assert client.calls["transcribe"] == 0
+    stages = [task["stage"] for task in client.get(f"/api/v1/jobs/{job_id}/tasks").json()["tasks"]]
+    assert stages == ["download"]
+    assert not any(item["kind"] == "notes" for item in job["files"])
+
+    # 继续处理：从下一个阶段开始，下载直接复用；目标阶段默认回到整理
+    response = client.post(f"/api/v1/jobs/{job_id}/rerun", json={"from_stage": "media"})
+    assert response.status_code == 200, response.text
+    job = _wait(client, job_id)
+    assert job["until"] == "organize"
+    assert client.calls["transcribe"] == 1
+    tasks = client.get(f"/api/v1/jobs/{job_id}/tasks").json()["tasks"]
+    assert [task["stage"] for task in tasks].count("download") == 1
+    assert [task["stage"] for task in tasks][-1] == "organize"
+    assert any(item["kind"] == "notes" for item in job["files"])
+
+
+def test_until_is_validated(local_app):
+    client = local_app
+    response = client.post("/api/v1/jobs", json={"source": "lecture.mp4", "agent": "none", "until": "render"})
+    assert response.status_code == 400 and "until" in response.json()["error"]
+    job_id = client.post(
+        "/api/v1/jobs",
+        json={"source": "lecture.mp4", "agent": "none", "proofread": False, "frames": False, "until": "media"},
+    ).json()["id"]
+    _wait(client, job_id)
+    response = client.post(f"/api/v1/jobs/{job_id}/rerun", json={"from_stage": "output", "until": "media"})
+    assert response.status_code == 400 and "until" in response.json()["error"]

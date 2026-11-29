@@ -36,7 +36,7 @@ from ...stages.options import JobOptions
 from ...util.text import safe_name
 from ..access import Forbidden, server_mode
 from ..plugins import ensure_ready
-from .common import get_course, output_root
+from .common import get_course, output_root, parse_until
 from .server_config import resolve_frame_selector
 from .sources import check_source, list_sessions, stored_sessions
 
@@ -279,6 +279,7 @@ class _SharedOptions:
     llm_env: LlmConfig
     llm_base: str
     agent: Any
+    until: str
 
 
 def _submit_targets(
@@ -324,6 +325,7 @@ def _submit_targets(
             agent=agent,
             keep_audio=bool(body.get("keep_audio")),
             delete_video=bool(body.get("delete_video", default_delete_video())),
+            until=shared.until,
         )
         manager.submit(job, options)
         job.log(f"任务已提交：{public_source(source)[:100]}")
@@ -354,13 +356,14 @@ def _create_job_locked(manager: JobManager, body: dict, user: User = LOCAL_USER)
     frame_selector = resolve_frame_selector(manager, body.get("frame_selector"))
 
     views = _parse_views(body)
+    until = parse_until(body.get("until"))
 
     targets = create_targets(manager, body, source, root, user)
     _ensure_not_running(manager, targets)
     _require_overwrite_confirmation(body, targets)
     _drop_finished_jobs(manager, targets)
 
-    shared = _SharedOptions(formats, views, frame_interval, frame_selector, asr, llm_env, llm_base, agent)
+    shared = _SharedOptions(formats, views, frame_interval, frame_selector, asr, llm_env, llm_base, agent, until)
     return _submit_targets(manager, body, user, source, targets, shared)
 
 

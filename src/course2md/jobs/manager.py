@@ -25,6 +25,7 @@ from ..resolvers import (
 )
 from ..stages.executor import QueueExecutor, Suspended
 from ..stages.options import JobOptions
+from ..stages.registry import PIPELINE_STAGES, stage_label
 from ..storage import LocalFileStore
 from .job import ChatRequest, Job, collect_files
 from .records import CourseRecord, CourseView, MessageRecord, SessionView
@@ -360,7 +361,11 @@ class JobManager:
     def _finish_pipeline(self, job: Job, result: JobResult) -> None:
         job.status, job.progress, job.stage = "done", 1.0, "完成"
         job.timings = result.timings
-        job.message = "详细版与缩略版已生成" if result.detailed_notes else "转写完成"
+        options = job.options
+        if options is not None and options.until != PIPELINE_STAGES[-1]:
+            job.message = f"已完成到「{stage_label(options.until)}」阶段，可随时继续处理"
+        else:
+            job.message = "详细版与缩略版已生成" if result.detailed_notes else "转写完成"
         if "整理" in result.timings:
             job.message += f"，整理耗时 {result.timings['整理']:.1f} 秒"
         if result.deleted_media:

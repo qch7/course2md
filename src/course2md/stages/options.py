@@ -36,6 +36,8 @@ class JobOptions:
     keep_audio: bool = False
     delete_video: bool = False
     frame_selector: str = DEFAULT_SELECTOR
+    # 运行到哪个阶段为止（含该阶段）。不属于任何阶段的缓存选项：提前停下后从下一阶段继续，已完成的阶段原样复用。
+    until: str = "organize"
 
     @property
     def use_agent(self) -> bool:

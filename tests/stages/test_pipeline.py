@@ -191,3 +191,59 @@ def test_cleanup_keeps_imported_local_video(media_pipeline, monkeypatch):
     result = pipeline.run_job(media_pipeline)
     assert result.deleted_media == []
     assert local.read_bytes() == b"user-video"
+
+
+@pytest.mark.parametrize(
+    ("until", "stages"),
+    [
+        ("download", ["download"]),
+        ("media", ["download", "media"]),
+        ("frames", ["download", "media", "frames"]),
+        ("proofread", ["download", "media", "frames", "proofread"]),
+        ("output", ["download", "media", "frames", "proofread", "output"]),
+        ("organize", ["download", "media", "frames", "proofread", "output", "organize"]),
+    ],
+)
+def test_pipeline_stops_after_the_requested_stage(media_pipeline, monkeypatch, until, stages):
+    from importlib import import_module
+
+    from course2md.frames import sampling as frames
+    from course2md.refine import lesson
+    from course2md.refine.proofread import ProofreadResult
+
+    ran: list[str] = []
+
+    class Recording:
+        def run(self, stage, ctx, inputs):
+            ran.append(stage.name)
+            ctx.check()
+            return stage.run(ctx, inputs)
+
+    monkeypatch.setattr(frames, "extract", lambda *args, **kwargs: [])
+    monkeypatch.setattr(
+        import_module("course2md.refine.proofread"),
+        "proofread",
+        lambda segments, *args, **kwargs: ProofreadResult(segments, 0),
+    )
+    monkeypatch.setattr(lesson, "build_note_pair", lambda *args, **kwargs: NotePair("# 详细版\n", "# 缩略版\n"))
+    ref = MediaRef("https://example.com/video", "download.mp4", view=1)
+    monkeypatch.setattr(download_stage, "get_resolver", lambda source: SimpleNamespace(resolve=lambda *args: [ref]))
+    monkeypatch.setattr(download_stage, "download", lambda ref, dest, **kwargs: dest.write_bytes(b"download"))
+    media_pipeline.until = until
+    media_pipeline.delete_video = True
+    media_pipeline.ai = media_pipeline.frames = media_pipeline.proofread = True
+
+    result = pipeline.run_job(media_pipeline, executor=Recording())
+
+    assert ran == stages
+    assert result.reached == until
+    manifest = json.loads((media_pipeline.out_dir / "job.json").read_text(encoding="utf-8"))
+    assert manifest["until"] == until and manifest["reached"] == until
+    video = media_pipeline.out_dir / "media" / "download.mp4"
+    if until == "organize":
+        assert result.detailed_notes is not None and not video.exists()
+    else:
+        # 提前停下是为了稍后继续处理：视频保留，也不会写出还没轮到的产物
+        assert video.read_bytes() == b"download" and result.deleted_media == []
+        assert (result.detailed_notes is not None) is (until == "organize")
+        assert bool(result.transcripts) is (until == "output")
