@@ -235,11 +235,7 @@ onBeforeUnmount(() => {
             </button>
           </div>
           <span class="job-state" aria-live="polite">
-            {{
-              busy
-                ? `${job.stage} · ${Math.round((job.progress ?? 0) * 100)}%`
-                : jobStatus(job)
-            }}
+            {{ busy ? `${job.stage} · ${Math.round((job.progress ?? 0) * 100)}%` : jobStatus(job) }}
           </span>
         </div>
         <div v-if="busy" class="progress-track">
