@@ -51,6 +51,8 @@ uv run python scripts/export_openapi.py # 改 Hub 接口后重新导出 OpenAPI
 
 ### 新增流水线阶段
 
+> 改变阶段的输入输出、拆分或合并阶段、改变文件在 Hub 与节点之间的传输方式这类**不兼容**变化时，把 `core/queue.py` 的 `NODE_PROTOCOL` 加一，旧节点才不会领到处理不了的任务（见 [docs/workers.md](docs/workers.md) 的「协议版本」）。
+
 1. 在 `src/course2md/stages/` 新建模块，继承 `BaseStage[输入, 输出]`（`stages/base.py`）。
 2. 声明调度信息，执行器、编解码和节点都只读这些声明：
    - `name`：稳定标识，写进任务队列和缓存键，改名会使旧缓存失效；

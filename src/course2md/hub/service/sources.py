@@ -6,6 +6,7 @@ import time
 import uuid
 
 from ...core.accounts import LOCAL_USER, User
+from ...core.queue import PROTOCOL_CAPABILITY
 from ...errors import Course2mdError
 from ...jobs.manager import JobManager
 from ...jobs.sessions import describe_sessions, resolver_fields
@@ -49,7 +50,7 @@ def list_sessions(manager: JobManager, source: str, resolver, user: User = LOCAL
         return resolver.list_sessions(source)
 
     options = JobOptions(source=source, out_dir=manager.data_dir / "resolve" / uuid.uuid4().hex)
-    requires = SessionsStage.requires(options)
+    requires = sorted({*SessionsStage.requires(options), PROTOCOL_CAPABILITY})
     if not queue.capable_worker_online(requires, owner_id=user.id):
         needed = "、".join(requires) or "对应解析器"
         raise ResolverError(

@@ -23,6 +23,26 @@ from .db import Database
 from .models import ArtifactRow, NoteVersionRow, TaskEventRow, TaskRow, WorkerRow
 
 DEFAULT_LEASE = 60.0
+
+# 节点与 Hub 之间的阶段约定版本：阶段拆分、输入输出或文件传输方式发生不兼容变化时加一。
+# 节点以能力 ``protocol:<版本>`` 声明自己遵循的版本，Hub 派发的每个阶段都要求同一版本，
+# 旧节点因此不会领到自己处理不了的任务，而不是领到之后才在阶段里失败。
+# 1 是引入协议版本之前的所有节点（没有这项能力）；2 起把下载从转写阶段拆出，视频由 Hub 保存。
+NODE_PROTOCOL = 2
+PROTOCOL_PREFIX = "protocol:"
+PROTOCOL_CAPABILITY = f"{PROTOCOL_PREFIX}{NODE_PROTOCOL}"
+
+
+def node_protocol(capabilities: list[str] | set[str]) -> int:
+    """节点声明的协议版本；没有声明的旧节点按 1 计。"""
+    found = [
+        int(item[len(PROTOCOL_PREFIX) :])
+        for item in capabilities
+        if item.startswith(PROTOCOL_PREFIX) and item[len(PROTOCOL_PREFIX) :].isdecimal()
+    ]
+    return max(found, default=1)
+
+
 WORKER_ONLINE_SECONDS = 90.0
 
 

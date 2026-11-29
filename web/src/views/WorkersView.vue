@@ -2,7 +2,7 @@
 import { useQuery } from "@tanstack/vue-query";
 import { computed, ref } from "vue";
 
-import { client, type LocalNode, unwrap, type Worker } from "@/api/client";
+import { ApiError, client, type LocalNode, unwrap, type Worker } from "@/api/client";
 import CapabilityTags from "@/components/CapabilityTags.vue";
 import ConfirmDialog from "@/components/ConfirmDialog.vue";
 import ExternalHubsSection from "@/components/ExternalHubsSection.vue";
@@ -56,6 +56,7 @@ const outgoingOnlineCount = computed(
 const externalHubs = ref<InstanceType<typeof ExternalHubsSection> | null>(null);
 const localNodeDialog = ref<InstanceType<typeof LocalNodeDialog> | null>(null);
 const localNodeBusy = ref(false);
+const restarting = ref(false);
 const selected = ref<{ kind: MeshKind; id: string } | null>(null);
 
 const meshLocal = computed<MeshNode[]>(() => {
@@ -237,6 +238,90 @@ async function toggleLocalNode(node: LocalNode): Promise<void> {
   }
 }
 
+async function restartLocalNode(node: LocalNode): Promise<void> {
+  if (node.busy) {
+    const confirmed = await confirmation.value?.open({
+      title: "重启本机节点",
+      message: `节点「${node.name || node.id}」正在执行阶段，确定立即重启？`,
+      detail: "当前阶段会被取消并交还队列，节点重新上线后会重新领取。",
+      confirmText: "立即重启",
+    });
+    if (!confirmed) return;
+  }
+  localNodeBusy.value = true;
+  try {
+    await unwrap(
+      client.POST("/api/v1/local-nodes/{node_id}/restart", { params: { path: { node_id: node.id } } }),
+    );
+    toast("本机节点已重启");
+    await Promise.all([localNodes.refetch(), workers.refetch()]);
+  } catch (error) {
+    showError(error);
+  } finally {
+    localNodeBusy.value = false;
+  }
+}
+
+/** 重启整个本机服务后，等它重新可用再刷新页面（页面本身要换成新代码）。 */
+async function waitForRestart(): Promise<void> {
+  const deadline = Date.now() + 60_000;
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  while (Date.now() < deadline) {
+    try {
+      const response = await fetch("/api/v1/auth/status", { cache: "no-store" });
+      if (response.ok) {
+        location.reload();
+        return;
+      }
+    } catch {
+      // 服务还在重启，稍后再试
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  showError("本机服务没有在 60 秒内恢复，请在终端里查看或手动启动");
+}
+
+async function restartApp(): Promise<void> {
+  restarting.value = true;
+  try {
+    let force = false;
+    for (;;) {
+      try {
+        await unwrap(client.POST("/api/v1/system/restart", { body: { force } }));
+        break;
+      } catch (error) {
+        if (!(error instanceof ApiError) || error.status !== 409 || !error.payload.requires_confirmation) {
+          throw error;
+        }
+        const confirmed = await confirmation.value?.open({
+          title: "有任务正在运行",
+          message: "重启会中断正在运行的任务，仍然重启？",
+          detail: "已完成的阶段会保留，服务恢复后任务自动接续。",
+          confirmText: "仍然重启",
+        });
+        if (!confirmed) return;
+        force = true;
+      }
+    }
+    toast("正在重启本机服务…");
+    await waitForRestart();
+  } catch (error) {
+    showError(error);
+  } finally {
+    restarting.value = false;
+  }
+}
+
+async function confirmRestartApp(): Promise<void> {
+  const confirmed = await confirmation.value?.open({
+    title: "重启本机服务",
+    message: "重启 course2md 本机服务？",
+    detail: "会重新加载已更新的代码，本机节点与外部 Hub 连接随之重新启动。网页会在服务恢复后自动刷新。",
+    confirmText: "重启",
+  });
+  if (confirmed) await restartApp();
+}
+
 async function deleteLocalNode(node: LocalNode): Promise<void> {
   const confirmed = await confirmation.value?.open({
     title: "删除本机节点",
@@ -271,6 +356,7 @@ async function handleDetailAction(action: DetailAction): Promise<void> {
       selected.value = null;
       localNodeDialog.value?.openEdit(target.node);
     } else if (action === "toggle-local") await toggleLocalNode(target.node);
+    else if (action === "restart-local") await restartLocalNode(target.node);
     else if (action === "delete-local") await deleteLocalNode(target.node);
   } else if (target.kind === "remote") {
     const name = target.worker.name || target.worker.id;
@@ -280,6 +366,7 @@ async function handleDetailAction(action: DetailAction): Promise<void> {
     const link = target.link;
     if (action === "connect-link") await externalHubs.value?.connect(link.id);
     else if (action === "disconnect-link") await externalHubs.value?.disconnect(link);
+    else if (action === "restart-link") await externalHubs.value?.restart(link);
     else if (action === "delete-link") await externalHubs.value?.remove(link);
     else if (action === "edit-link") {
       selected.value = null;
@@ -378,14 +465,25 @@ async function copy(text: string): Promise<void> {
       ☰
     </button>
     <div class="course-heading"><h1>计算服务</h1></div>
+    <div v-if="session.mode === 'local' && canManageLocalNodes" class="topbar-actions">
+      <button
+        type="button"
+        class="quiet-button"
+        :disabled="restarting"
+        title="重新加载已更新的代码；本机节点与外部 Hub 连接随之重启"
+        @click="confirmRestartApp"
+      >
+        {{ restarting ? "重启中…" : "重启本机服务" }}
+      </button>
+    </div>
   </header>
   <div class="workspace-content">
     <div class="page workers-page">
       <p class="hint">
         {{
           canManageLinks
-            ? "本机既是接收其它节点连入的 Hub，也可以作为计算节点连入多个外部 Hub。本地与外部任务共用显存自动排队，下载的视频留在节点上。"
-            : "转写、画面与整理由具备相应能力的计算节点完成。节点主动连接 Hub，不需要公网地址；下载的视频留在节点上。"
+            ? "本机既是接收其它节点连入的 Hub，也可以作为计算节点连入多个外部 Hub。本地与外部任务共用显存自动排队，下载的视频保存在 Hub 上。"
+            : "转写、画面与整理由具备相应能力的计算节点完成。节点主动连接 Hub，不需要公网地址；下载的视频由节点上传到 Hub 保存。"
         }}
       </p>
 
@@ -513,6 +611,12 @@ async function copy(text: string): Promise<void> {
                   <span class="pill">{{
                     worker.kind === "builtin" ? "内置" : worker.owner_id ? "个人节点" : "共享节点"
                   }}</span>
+                  <span
+                    v-if="worker.compatible === false"
+                    class="pill failed"
+                    title="节点版本与 Hub 不匹配，领不到任务；请更新并重启节点"
+                    >需要升级</span
+                  >
                 </div>
                 <small class="node-meta"
                   >{{ worker.id }}{{ worker.version ? ` · ${worker.version}` : ""

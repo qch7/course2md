@@ -65,6 +65,14 @@ def update_local_node(
     return {"node": node}
 
 
+def restart_local_node(manager: JobManager, node_id: str, user: User = LOCAL_USER) -> dict[str, Any]:
+    nodes = _require_local_nodes(manager, user)
+    try:
+        return {"node": nodes.restart_node(node_id)}
+    except KeyError as exc:
+        raise NotFound("本机节点不存在") from exc
+
+
 def delete_local_node(manager: JobManager, node_id: str, user: User = LOCAL_USER) -> dict[str, Any]:
     nodes = _require_local_nodes(manager, user)
     queue = require_queue(manager)

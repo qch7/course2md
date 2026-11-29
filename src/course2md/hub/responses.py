@@ -189,6 +189,9 @@ class Worker(_Model):
     disabled: bool = False
     owner_id: str | None = None
     online: bool = False
+    protocol: int = 1
+    compatible: bool = True
+    hub_protocol: int = 0
 
 
 class TaskProgress(_Model):
@@ -284,6 +287,11 @@ class WorkerToken(_Model):
     name: str = ""
     token: str = ""
     shared: bool = False
+
+
+class RestartResponse(_Model):
+    ok: bool = True
+    busy: dict[str, int] = {}
 
 
 class StorageKind(_Model):

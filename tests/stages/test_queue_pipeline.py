@@ -11,6 +11,7 @@ from course2md import pipeline
 from course2md.agents import AgentConfig
 from course2md.asr.formats import Segment
 from course2md.core import Database, TaskQueue
+from course2md.core.queue import PROTOCOL_CAPABILITY
 from course2md.refine.lesson import NotePair
 from course2md.resolvers import ResolverError
 from course2md.resolvers.base import MediaRef
@@ -83,8 +84,8 @@ def test_queue_run_matches_local_outputs(hub):
         "output": "hub",
         "organize": "builtin",
     }
-    assert tasks[0]["requires"] == []  # 替身解析器没有登记名称，下载不需要转写能力
-    assert tasks[1]["requires"] == ["asr", "hub"]  # 替身视频是本地文件，只有 Hub 所在电脑读得到
+    assert tasks[0]["requires"] == [PROTOCOL_CAPABILITY]  # 替身解析器没有登记名称，下载不需要转写能力
+    assert tasks[1]["requires"] == ["asr", "hub", PROTOCOL_CAPABILITY]  # 替身视频是本地文件，只有 Hub 所在电脑读得到
     assert ("整理", pytest.approx(0.84), "整理中", 0.5) in progress
     assert events == [{"type": "text", "text": "Agent 输出"}]
     assert executor.media_worker is None  # 视频存放在 Hub，后续阶段不再绑定下载它的节点

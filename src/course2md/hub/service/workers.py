@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ...core.accounts import LOCAL_USER, User
+from ...core.queue import NODE_PROTOCOL, node_protocol
 from ...jobs.manager import JobManager
 from ..access import NotFound
 
@@ -11,7 +12,14 @@ def list_workers(manager: JobManager, user: User = LOCAL_USER) -> list[dict]:
     """共享节点（无归属）对所有人可见，个人节点只对主人可见，管理员看到全部。"""
     queue = getattr(manager, "queue", None)
     workers = queue.workers() if queue is not None else []
-    return [item for item in workers if user.is_admin or item["owner_id"] in (None, user.id)]
+    visible = [item for item in workers if user.is_admin or item["owner_id"] in (None, user.id)]
+    return [_with_protocol(item) for item in visible]
+
+
+def _with_protocol(worker: dict) -> dict:
+    """附上节点的协议版本与是否与 Hub 一致；不一致的节点领不到任务，需要升级并重启。"""
+    protocol = node_protocol(worker["capabilities"])
+    return {**worker, "protocol": protocol, "compatible": protocol == NODE_PROTOCOL, "hub_protocol": NODE_PROTOCOL}
 
 
 def require_queue(manager: JobManager):

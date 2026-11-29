@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from ...core.queue import LeaseLost
+from ...core.queue import NODE_PROTOCOL, LeaseLost
 from ...storage import file_digest
 from ...util.job_refs import LOCAL_ONLY_DIRS, from_job_refs, job_refs, resolve_relative, to_job_refs
 
@@ -106,7 +106,7 @@ def register(body: RegisterBody, request: Request, worker=Depends(current_worker
     _queue(request).register_worker(
         worker["id"], body.name or worker["name"], body.capabilities, kind="remote", version=body.version
     )
-    return {"worker_id": worker["id"]}
+    return {"worker_id": worker["id"], "protocol": NODE_PROTOCOL}
 
 
 @router.post("/heartbeat", summary="节点在线心跳")

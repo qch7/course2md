@@ -10,6 +10,7 @@ from ... import plugins, service
 from ... import responses as r
 from ...schemas import (
     PluginInstallRequest,
+    RestartRequest,
 )
 from .deps import CurrentUser, get_manager
 
@@ -57,3 +58,15 @@ def get_config(request: Request, user: CurrentUser) -> dict[str, Any]:
             payload.pop("default_out", None)
             payload.pop("model_path", None)
     return payload
+
+
+@router.post(
+    "/system/restart",
+    tags=["配置"],
+    summary="重启本地应用（重新加载已更新的代码；服务器形态不支持）",
+    response_model=r.RestartResponse,
+)
+def restart_system(body: RestartRequest, request: Request, user: CurrentUser) -> dict[str, Any]:
+    return service.restart_app(
+        get_manager(request), getattr(request.app.state, "request_restart", None), body.force, user
+    )

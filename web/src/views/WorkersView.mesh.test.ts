@@ -29,6 +29,9 @@ function worker(overrides: Partial<Worker>): Worker {
     owner_id: null,
     last_seen: 0,
     version: "",
+    protocol: 2,
+    compatible: true,
+    hub_protocol: 2,
     ...overrides,
   };
 }
@@ -389,5 +392,88 @@ describe("mesh topology and local nodes", () => {
       params: { path: { node_id: "local-abc" } },
     });
     expect(ui.toast).toBe("本机节点已删除");
+  });
+  it("flags a node whose protocol does not match the hub and says what to do", async () => {
+    workersData.workers.push(
+      worker({
+        id: "node-stale",
+        name: "旧笔记本",
+        disabled: false,
+        online: true,
+        protocol: 1,
+        compatible: false,
+        hub_protocol: 2,
+      }),
+    );
+    try {
+      await render();
+      const cards = wrapper.findAll(".worker-card");
+      expect(cards.find((card) => card.text().includes("旧笔记本"))!.text()).toContain("需要升级");
+      expect(cards.find((card) => card.text().includes("实验室显卡机"))!.text()).not.toContain("需要升级");
+      const vertices = wrapper.findAll(".mesh-vertex.kind-remote:not(.status-add)");
+      await vertices[vertices.length - 1].trigger("click");
+      await flushPromises();
+      const text = wrapper.find(".node-dialog").text();
+      expect(text).toContain("协议版本");
+      expect(text).toContain("版本与 Hub 不匹配");
+    } finally {
+      workersData.workers.pop();
+    }
+  });
+
+  it("restarts a local node from its detail dialog, asking first when it is busy", async () => {
+    await render();
+    const busyNode = wrapper.findAll(".mesh-vertex.kind-local:not(.status-add)")[1];
+    await busyNode.trigger("click");
+    await flushPromises();
+    const restart = wrapper
+      .find(".node-dialog .dialog-footer")
+      .findAll("button")
+      .find((b) => b.text() === "重启节点")!;
+    await restart.trigger("click");
+    await flushPromises();
+    expect(client.POST).not.toHaveBeenCalled();
+    await wrapper.find(".confirm-dialog .primary-button").trigger("click");
+    await flushPromises();
+    expect(client.POST).toHaveBeenCalledWith("/api/v1/local-nodes/{node_id}/restart", {
+      params: { path: { node_id: "local-abc" } },
+    });
+    expect(ui.toast).toBe("本机节点已重启");
+  });
+
+  it("reconnects an external hub in one step", async () => {
+    await render();
+    await wrapper.find(".mesh-vertex.kind-external:not(.status-add)").trigger("click");
+    await flushPromises();
+    const reconnect = wrapper
+      .find(".node-dialog .dialog-footer")
+      .findAll("button")
+      .find((b) => b.text() === "重新连接")!;
+    await reconnect.trigger("click");
+    await flushPromises();
+    await wrapper.find(".confirm-dialog .primary-button").trigger("click"); // 链接正在执行阶段，先确认
+    await flushPromises();
+    expect(client.POST).toHaveBeenCalledWith("/api/v1/hub-links/{link_id}/restart", {
+      params: { path: { link_id: "link-1" } },
+    });
+  });
+
+  it("restarts the whole local service after confirmation and offers it only in the local app", async () => {
+    await render();
+    const open = () => wrapper.findAll(".topbar button").find((button) => button.text() === "重启本机服务");
+    expect(open()).toBeTruthy();
+    await open()!.trigger("click");
+    await flushPromises();
+    expect(client.POST).not.toHaveBeenCalled();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false }));
+    await wrapper.find(".confirm-dialog .primary-button").trigger("click");
+    await flushPromises();
+    expect(client.POST).toHaveBeenCalledWith("/api/v1/system/restart", { body: { force: false } });
+    vi.unstubAllGlobals();
+
+    wrapper.unmount();
+    session.mode = "server";
+    await render();
+    expect(wrapper.findAll(".topbar button").some((button) => button.text() === "重启本机服务")).toBe(false);
   });
 });

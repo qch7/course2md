@@ -28,11 +28,13 @@ export type DetailTarget =
 export type DetailAction =
   | "edit-local"
   | "toggle-local"
+  | "restart-local"
   | "delete-local"
   | "disable-worker"
   | "delete-worker"
   | "connect-link"
   | "disconnect-link"
+  | "restart-link"
   | "edit-link"
   | "delete-link"
   | "add-local";
@@ -64,7 +66,7 @@ const KIND_TITLES = {
 const KIND_SUMMARY = {
   hub: "网状计算的中心：接收任务、调度到下面的节点，并保存课程与笔记。",
   local: "与 Hub 同进程运行，可读取本机文件；所有本机节点共享显存与模型，一次只执行一个阶段。",
-  remote: "其它电脑上的计算节点，主动连接到本机 Hub 领取任务，下载的视频留在节点上。",
+  remote: "其它电脑上的计算节点，主动连接到本机 Hub 领取任务，下载的视频由节点上传到 Hub 保存。",
   external: "本机作为计算节点连入的另一个 Hub，为它提供转写、画面与整理能力。",
 } as const;
 
@@ -74,6 +76,7 @@ const linkStatusLabels: Record<string, string> = {
   connecting: "连接中…",
   reconnecting: "重连中…",
   auth_failed: "令牌失效",
+  version_mismatch: "版本不匹配",
   disconnected: "未连接",
 };
 
@@ -132,6 +135,7 @@ const model = computed(() => {
           ["节点编号", worker.id],
           ["归属", worker.owner_id ? "个人节点" : "共享节点"],
           ...(worker.version ? [["版本", worker.version]] : []),
+          ["协议版本", `${worker.protocol ?? 1}（Hub 为 ${worker.hub_protocol ?? "—"}）`],
           ["最近在线", worker.last_seen ? dateTime(worker.last_seen) : "尚未连接"],
         ],
         capabilities: worker.capabilities ?? [],
@@ -150,7 +154,7 @@ const model = computed(() => {
               ? "busy"
               : status === "connecting" || status === "reconnecting"
                 ? "warn"
-                : status === "auth_failed"
+                : status === "auth_failed" || status === "version_mismatch"
                   ? "err"
                   : "off",
         statusText: linkStatusLabels[status] ?? status,
@@ -207,6 +211,10 @@ const link = computed(() => (props.target?.kind === "external" ? props.target.li
           </template>
         </dl>
 
+        <div v-if="target.kind === 'remote' && target.worker.compatible === false" class="link-error">
+          这个节点的版本与 Hub 不匹配，领不到任务。请在那台电脑上更新
+          course2md，并重启节点（或重启它的本机服务）。
+        </div>
         <div v-if="link?.current_task" class="link-busy">
           正在执行阶段 <strong>{{ link.current_task.stage }}</strong>（任务 {{ link.current_task.job_id }}）
         </div>
@@ -254,6 +262,16 @@ const link = computed(() => (props.target?.kind === "external" ? props.target.li
           <button type="button" class="quiet-button" :disabled="busy" @click="emit('action', 'toggle-local')">
             {{ target.node.enabled ? "停用" : "启用" }}
           </button>
+          <button
+            v-if="target.node.enabled"
+            type="button"
+            class="quiet-button"
+            :disabled="busy"
+            title="重新检测本机能力并向 Hub 重新登记；正在执行的阶段会交还队列"
+            @click="emit('action', 'restart-local')"
+          >
+            重启节点
+          </button>
           <button type="button" class="primary-button" :disabled="busy" @click="emit('action', 'edit-local')">
             编辑名称与能力
           </button>
@@ -290,7 +308,7 @@ const link = computed(() => (props.target?.kind === "external" ? props.target.li
             编辑
           </button>
           <button
-            v-if="link?.status === 'disconnected' || link?.status === 'auth_failed'"
+            v-if="['disconnected', 'auth_failed', 'version_mismatch'].includes(link?.status ?? '')"
             type="button"
             class="primary-button"
             :disabled="busy"
@@ -298,15 +316,25 @@ const link = computed(() => (props.target?.kind === "external" ? props.target.li
           >
             连接
           </button>
-          <button
-            v-else
-            type="button"
-            class="quiet-button"
-            :disabled="busy"
-            @click="emit('action', 'disconnect-link')"
-          >
-            断开
-          </button>
+          <template v-else>
+            <button
+              type="button"
+              class="quiet-button"
+              :disabled="busy"
+              title="断开后立即重新连接，重新检测能力并登记"
+              @click="emit('action', 'restart-link')"
+            >
+              重新连接
+            </button>
+            <button
+              type="button"
+              class="quiet-button"
+              :disabled="busy"
+              @click="emit('action', 'disconnect-link')"
+            >
+              断开
+            </button>
+          </template>
         </template>
         <button type="button" class="quiet-button" @click="emit('close')">关闭</button>
       </div>

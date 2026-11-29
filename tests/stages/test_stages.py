@@ -11,6 +11,7 @@ import pytest
 
 from course2md import pipeline
 from course2md.asr.formats import Segment
+from course2md.core.queue import PROTOCOL_CAPABILITY
 from course2md.frames.sampling import Frame
 from course2md.refine.lesson import NotePair
 from course2md.resolvers.base import MediaRef
@@ -95,9 +96,9 @@ def test_frame_selector_survives_queue_serialization_and_changes_cache_keys(tmp_
 
     transcript = Transcript("a", _media(), 5, [Segment(0, 1, "课堂内容")])
     inputs = OrganizeInput(transcript, [FrameSet("a", [Frame(0, tmp_path / "a.jpg"), Frame(1, tmp_path / "b.jpg")])])
-    assert requires_for("frames", options) == ["frames:decode", "frame-selector:last-two"]
-    assert requires_for("organize", options, inputs) == ["llm-api", "frame-selector:last-two"]
-    assert requires_for("organize", options, OrganizeInput(transcript, [])) == ["llm-api"]
+    assert requires_for("frames", options) == ["frames:decode", "frame-selector:last-two", PROTOCOL_CAPABILITY]
+    assert requires_for("organize", options, inputs) == ["llm-api", "frame-selector:last-two", PROTOCOL_CAPABILITY]
+    assert requires_for("organize", options, OrganizeInput(transcript, [])) == ["llm-api", PROTOCOL_CAPABILITY]
 
 
 def test_select_primary_prefers_marked_then_view_one():

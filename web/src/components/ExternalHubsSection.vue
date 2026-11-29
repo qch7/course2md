@@ -143,6 +143,30 @@ async function connectLink(linkId: string): Promise<void> {
   }
 }
 
+async function restartLink(link: HubLink): Promise<void> {
+  if (link.status === "busy") {
+    const confirmed = await props.confirm?.open({
+      title: "重新连接远程 Hub",
+      message: `节点正在为 ${hubHost(link.hub_url)} 执行「${link.current_task?.stage ?? "任务"}」，确定立即重新连接？`,
+      detail: "当前阶段会归还给远程 Hub 等待重新派发。",
+      confirmText: "立即重新连接",
+    });
+    if (!confirmed) return;
+  }
+  busyLink.value = link.id;
+  try {
+    await unwrap(
+      client.POST("/api/v1/hub-links/{link_id}/restart", { params: { path: { link_id: link.id } } }),
+    );
+    toast("正在重新连接远程 Hub");
+    emit("changed");
+  } catch (error) {
+    showError(error);
+  } finally {
+    busyLink.value = null;
+  }
+}
+
 async function disconnectLink(link: HubLink): Promise<void> {
   if (link.status === "busy") {
     const confirmed = await props.confirm?.open({
@@ -202,6 +226,7 @@ defineExpose({
   busy: busyLink,
   connect: connectLink,
   disconnect: disconnectLink,
+  restart: restartLink,
   remove: deleteLink,
   edit: startEdit,
 });

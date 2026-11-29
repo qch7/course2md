@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from .. import __version__
-from ..core.queue import ClaimedTask, LeaseLost
+from ..core.queue import PROTOCOL_CAPABILITY, ClaimedTask, LeaseLost
 from ..stages.base import Cancelled, StageContext
 from ..stages.codec import decode, encode, options_from_dict
 from ..stages.dispatch import output_model
@@ -83,7 +83,8 @@ class WorkerRunner:
         on_task_end: Callable[[ClaimedTask, str, str], None] | None = None,
     ) -> None:
         self.transport = transport
-        self.capabilities = set(capabilities)
+        # 协议版本是节点自带的属性，不由调用方（本机节点配置、命令行）勾选
+        self.capabilities = {*capabilities, PROTOCOL_CAPABILITY}
         self.worker_id = worker_id or f"{kind}-{uuid.uuid4().hex[:12]}"
         self.name = name or platform.node() or self.worker_id
         self.kind = kind

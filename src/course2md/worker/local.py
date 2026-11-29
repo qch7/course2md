@@ -265,6 +265,20 @@ class LocalNodeManager:
                 self._launch(cfg)
             return self.snapshot(cfg)
 
+    def restart_node(self, node_id: str) -> dict[str, Any]:
+        """停下并重新启动节点：重新检测本机能力、重新向 Hub 登记。
+
+        正在执行的阶段会被取消并交还队列，之后由节点重新领取。进程里已经加载的代码不会重新加载，
+        要换用新版本的代码需要重启整个本机服务。
+        """
+        with self._lock:
+            cfg = self._require(node_id)
+            if not cfg.enabled:
+                raise ValueError("节点已停用，请先启用")
+            self._halt(node_id)
+            self._launch(cfg)
+            return self.snapshot(cfg)
+
     def delete_node(self, node_id: str, delete_record: Callable[[str], bool]) -> None:
         """删除本机节点。``delete_record`` 负责删除队列里的节点记录，节点仍有未完成任务时会抛 ValueError。"""
         with self._lock:

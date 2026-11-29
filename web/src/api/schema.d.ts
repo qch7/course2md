@@ -313,6 +313,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/hub-links/{link_id}/restart": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** 重新连接远程 Hub（重新检测能力并登记） */
+    post: operations["restart_hub_link_api_v1_hub_links__link_id__restart_post"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/jobs": {
     parameters: {
       query?: never;
@@ -589,6 +606,23 @@ export interface paths {
     patch: operations["update_local_node_api_v1_local_nodes__node_id__patch"];
     trace?: never;
   };
+  "/api/v1/local-nodes/{node_id}/restart": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** 重启本机节点（重新检测能力并登记） */
+    post: operations["restart_local_node_api_v1_local_nodes__node_id__restart_post"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/plugins": {
     parameters: {
       query?: never;
@@ -686,6 +720,23 @@ export interface paths {
     put?: never;
     /** 清理所选课次的视频、截图或中间音频（保留转写与笔记） */
     post: operations["storage_cleanup_api_v1_storage_cleanup_post"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/system/restart": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** 重启本地应用（重新加载已更新的代码；服务器形态不支持） */
+    post: operations["restart_system_api_v1_system_restart_post"];
     delete?: never;
     options?: never;
     head?: never;
@@ -2811,6 +2862,34 @@ export interface components {
     } & {
       [key: string]: unknown;
     };
+    /** RestartRequest */
+    RestartRequest: {
+      /**
+       * Force
+       * @description 有任务正在运行时仍然重启（会中断它们，重启后自动接续）
+       * @default false
+       */
+      force: boolean;
+    } & {
+      [key: string]: unknown;
+    };
+    /** RestartResponse */
+    RestartResponse: {
+      /**
+       * Busy
+       * @default {}
+       */
+      busy: {
+        [key: string]: number;
+      };
+      /**
+       * Ok
+       * @default true
+       */
+      ok: boolean;
+    } & {
+      [key: string]: unknown;
+    };
     /** Session */
     Session: {
       /**
@@ -3663,10 +3742,20 @@ export interface components {
        */
       capabilities: string[];
       /**
+       * Compatible
+       * @default true
+       */
+      compatible: boolean;
+      /**
        * Disabled
        * @default false
        */
       disabled: boolean;
+      /**
+       * Hub Protocol
+       * @default 0
+       */
+      hub_protocol: number;
       /** Id */
       id: string;
       /**
@@ -3691,6 +3780,11 @@ export interface components {
       online: boolean;
       /** Owner Id */
       owner_id?: string | null;
+      /**
+       * Protocol
+       * @default 1
+       */
+      protocol: number;
       /**
        * Version
        * @default
@@ -4367,6 +4461,37 @@ export interface operations {
       };
     };
   };
+  restart_hub_link_api_v1_hub_links__link_id__restart_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        link_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HubLinkResponse"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
   list_jobs_api_v1_jobs_get: {
     parameters: {
       query?: never;
@@ -5000,6 +5125,37 @@ export interface operations {
       };
     };
   };
+  restart_local_node_api_v1_local_nodes__node_id__restart_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        node_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LocalNodeResponse"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
   list_plugins_api_v1_plugins_get: {
     parameters: {
       query?: never;
@@ -5193,6 +5349,39 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["StorageCleanupResponse"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  restart_system_api_v1_system_restart_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["RestartRequest"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["RestartResponse"];
         };
       };
       /** @description Validation Error */

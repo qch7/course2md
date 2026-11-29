@@ -14,6 +14,7 @@ from urllib.parse import unquote, urlparse
 
 from markdown_it import MarkdownIt
 
+from ..core.queue import PROTOCOL_CAPABILITY
 from ..errors import rebuild_error
 from .artifacts import FrameSet, MediaFile, Notes, TranscriptFiles
 from .base import Cancelled, Stage, StageContext
@@ -255,10 +256,17 @@ class QueueExecutor:
                 and not self.queue.capable_worker_online(requires, affinity)
             ):
                 hinted = True
-                needed = "、".join(requires) or "任意"
-                where = "原节点" if affinity else f"具备 {needed} 能力的计算节点"
-                ctx.progress("等待节点", task["progress"]["fraction"], f"等待{where}上线", None)
+                ctx.progress("等待节点", task["progress"]["fraction"], self._waiting_message(requires, affinity), None)
             time.sleep(self.poll_interval)
+
+    def _waiting_message(self, requires: list[str], affinity: str | None) -> str:
+        """没有节点领取时的提示。有节点在线但协议版本与 Hub 不一致时单独说明，免得用户去找缺失的能力。"""
+        others = [item for item in requires if item != PROTOCOL_CAPABILITY]
+        if PROTOCOL_CAPABILITY in requires and self.queue.capable_worker_online(others, affinity):
+            return "有节点在线，但它的版本与 Hub 不匹配，请升级并重启节点（计算服务页可以看到状态）"
+        needed = "、".join(others) or "任意"
+        where = "原节点" if affinity else f"具备 {needed} 能力的计算节点"
+        return f"等待{where}上线"
 
     def cleanup(self, ctx: StageContext, media: Any) -> None:
         """视频保存在 Hub 上，清理在 Hub 本机完成并记录成一条阶段历史。"""

@@ -12,6 +12,7 @@ import pytest
 from course2md import agents
 from course2md.agents import registry as agent_registry
 from course2md.agents.api import AgentConfig, AgentError, AgentPreset, AgentRequest, Invocation
+from course2md.core.queue import PROTOCOL_CAPABILITY
 from course2md.errors import Course2mdError, rebuild_error
 from course2md.plugins import PluginRegistry
 from course2md.stages.base import BaseStage
@@ -96,7 +97,10 @@ def test_third_party_agent_preset_runs_through_shared_runner(entry_points, plugi
         assert cfg.resolved_command()[0] == sys.executable
         text = agents.execute_agent(tmp_path, cfg, lambda *_: None, instruction="整理", input_text="课程")
         assert text == "整理|课程"
-        assert requires_for("organize", JobOptions(source="x", out_dir=tmp_path, agent=cfg)) == ["agent:echo"]
+        assert requires_for("organize", JobOptions(source="x", out_dir=tmp_path, agent=cfg)) == [
+            "agent:echo",
+            PROTOCOL_CAPABILITY,
+        ]
     finally:
         agent_registry.reload()
 
