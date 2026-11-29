@@ -167,6 +167,7 @@ class Config(_Model):
     frame_selector: str = "classroom"
     frame_selectors: list[FrameSelectorInfo] = []
     delete_video: bool = True
+    delete_node_video: bool = True
     startup_warnings: list[str] = []
     formats: list[str] = []
     devices: list[str] = []

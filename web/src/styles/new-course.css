@@ -273,10 +273,15 @@
 .cleanup-choice {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   flex-shrink: 0;
   color: var(--muted);
   font-size: 11px;
+}
+.cleanup-choice label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   cursor: pointer;
 }
 .setting-checks small {

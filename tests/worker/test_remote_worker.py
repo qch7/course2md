@@ -119,7 +119,14 @@ def test_remote_node_transcribes_and_files_return_to_hub(deployment):
     response = requests.post(
         f"{deployment.base}/api/v1/jobs",
         timeout=10,
-        json={"source": "fake://course/1", "agent": "none", "proofread": False, "frames": True, "delete_video": False},
+        json={
+            "source": "fake://course/1",
+            "agent": "none",
+            "proofread": False,
+            "frames": True,
+            "delete_video": False,
+            "delete_node_video": False,
+        },
     )
     assert response.status_code == 200, response.text
     job = _wait(deployment.base, response.json()["id"])
@@ -143,7 +150,7 @@ def test_remote_node_transcribes_and_files_return_to_hub(deployment):
     # 小文件的上传副本留给定时回收；视频这类大文件发布后立即删除，不在对象库里再占一份
     assert deployment.manager.queue.store.exists(file_digest(hub_job / "media" / "lecture.mp4"))
     node_job = deployment.node_dir / job["id"]
-    assert not (node_job / "media").exists()
+    assert (node_job / "media" / "lecture.mp4").read_bytes() == b"video"  # 节点上缓存到缓存期结束
     assert all(str(path).startswith(str(node_job)) for path in deployment.seen["frames"])
     # 节点完成并回传后，临时下载/生成的 frames 与 notes 应立即清理，不长期堆积在节点上
     assert not (node_job / "frames").exists()
@@ -274,7 +281,14 @@ def test_large_uploads_are_dropped_from_the_object_store_once_published(deployme
     response = requests.post(
         f"{deployment.base}/api/v1/jobs",
         timeout=10,
-        json={"source": "fake://course/1", "agent": "none", "proofread": False, "frames": False, "delete_video": False},
+        json={
+            "source": "fake://course/1",
+            "agent": "none",
+            "proofread": False,
+            "frames": False,
+            "delete_video": False,
+            "delete_node_video": False,
+        },
     )
     job = _wait(deployment.base, response.json()["id"])
     assert job["status"] == "done", job["error"]
@@ -318,7 +332,14 @@ def test_a_downloaded_video_reaches_the_hub_in_parts_when_it_is_large(deployment
     response = requests.post(
         f"{deployment.base}/api/v1/jobs",
         timeout=10,
-        json={"source": "fake://course/1", "agent": "none", "proofread": False, "frames": False, "delete_video": False},
+        json={
+            "source": "fake://course/1",
+            "agent": "none",
+            "proofread": False,
+            "frames": False,
+            "delete_video": False,
+            "delete_node_video": False,
+        },
     )
     job = _wait(deployment.base, response.json()["id"])
     assert job["status"] == "done", job["error"]
@@ -350,7 +371,14 @@ def test_a_failed_upload_keeps_the_video_on_the_node_so_a_retry_does_not_downloa
     response = requests.post(
         f"{deployment.base}/api/v1/jobs",
         timeout=10,
-        json={"source": "fake://course/1", "agent": "none", "proofread": False, "frames": False, "delete_video": False},
+        json={
+            "source": "fake://course/1",
+            "agent": "none",
+            "proofread": False,
+            "frames": False,
+            "delete_video": False,
+            "delete_node_video": False,
+        },
     )
     job_id = response.json()["id"]
     failed = _wait(deployment.base, job_id)
@@ -364,7 +392,7 @@ def test_a_failed_upload_keeps_the_video_on_the_node_so_a_retry_does_not_downloa
     assert done["status"] == "done", done["error"]
     assert len(fetched) == 1  # 只下载过一次：重新运行时发现文件已在，直接跳过
     assert (next(deployment.hub_dir.rglob("lecture.mp4"))).read_bytes() == b"video"  # 已上传到 Hub
-    assert not node_media.exists()  # 成功提交之后才清理节点上的副本
+    assert (node_media / "lecture.mp4").is_file()  # 成功之后也保留在节点上（缓存期内），之后的阶段直接复用
 
 
 def test_cleanup_keeps_the_requested_directories_and_removes_the_rest(tmp_path):
@@ -378,3 +406,129 @@ def test_cleanup_keeps_the_requested_directories_and_removes_the_rest(tmp_path):
     assert sorted(item.name for item in root.iterdir()) == ["audio", "media"]  # 音频只留在节点本地，视频按 keep 保留
     RemoteWorker._cleanup_temp(root)
     assert sorted(item.name for item in root.iterdir()) == ["audio"]
+
+
+def _run_job(deployment, **options):
+    response = requests.post(
+        f"{deployment.base}/api/v1/jobs",
+        timeout=10,
+        json={"source": "fake://course/1", "agent": "none", "proofread": False, "frames": False, **options},
+    )
+    assert response.status_code == 200, response.text
+    job = _wait(deployment.base, response.json()["id"])
+    assert job["status"] == "done", job["error"]
+    return job
+
+
+def _wait_for_task(deployment, job_id, stage, timeout=15):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        tasks = deployment.manager.queue.tasks_for_job(job_id)
+        found = [task for task in tasks if task["stage"] == stage and task["status"] == "done"]
+        if found:
+            return found[0]
+        time.sleep(0.05)
+    raise AssertionError(f"{stage} 任务没有在限定时间内完成")
+
+
+def _hub_video(deployment):
+    return next(iter(deployment.hub_dir.rglob("lecture.mp4")), None)
+
+
+def test_both_videos_are_cleaned_after_organize_when_both_options_are_on(deployment):
+    job = _run_job(deployment, delete_video=True, delete_node_video=True)
+    cleanup = _wait_for_task(deployment, job["id"], "node_cleanup")
+    assert cleanup["worker_id"] == deployment.worker_id
+    assert _hub_video(deployment) is None  # Hub 上的视频已清理
+    assert not (deployment.node_dir / job["id"] / "media").exists()  # 节点上缓存的视频也清理了
+    stages = [task["stage"] for task in deployment.manager.queue.tasks_for_job(job["id"])]
+    assert "cleanup" in stages and "node_cleanup" in stages
+
+
+def test_the_hub_video_can_be_kept_while_the_node_copy_is_cleaned(deployment):
+    job = _run_job(deployment, delete_video=False, delete_node_video=True)
+    _wait_for_task(deployment, job["id"], "node_cleanup")
+    assert _hub_video(deployment).read_bytes() == b"video"  # 两个选项互相独立
+    assert not (deployment.node_dir / job["id"] / "media").exists()
+    stages = [task["stage"] for task in deployment.manager.queue.tasks_for_job(job["id"])]
+    assert "cleanup" not in stages
+
+
+def test_the_node_copy_is_kept_while_the_hub_video_is_cleaned(deployment):
+    job = _run_job(deployment, delete_video=True, delete_node_video=False)
+    _wait_for_task(deployment, job["id"], "cleanup")
+    assert _hub_video(deployment) is None
+    assert (deployment.node_dir / job["id"] / "media" / "lecture.mp4").is_file()  # 留到缓存期结束
+    assert "node_cleanup" not in [task["stage"] for task in deployment.manager.queue.tasks_for_job(job["id"])]
+
+
+def test_nothing_is_cleaned_when_the_job_stops_before_organize(deployment):
+    job = _run_job(deployment, delete_video=True, delete_node_video=True, until="download")
+    time.sleep(0.5)
+    assert _hub_video(deployment).read_bytes() == b"video"  # 还要继续处理，视频都留着
+    assert (deployment.node_dir / job["id"] / "media" / "lecture.mp4").is_file()
+    stages = [task["stage"] for task in deployment.manager.queue.tasks_for_job(job["id"])]
+    assert "cleanup" not in stages and "node_cleanup" not in stages
+
+
+def test_stages_that_do_not_read_the_video_are_not_given_it_as_an_input(deployment, tmp_path):
+    """转写结果里带着视频路径，但校对、整理不需要视频：不能为它们把几百 MB 从 Hub 取一遍。"""
+    queue = deployment.manager.queue
+    root = deployment.hub_dir / "inputs-job"
+    (root / "media").mkdir(parents=True)
+    (root / "media" / "lecture.mp4").write_bytes(b"video")
+    (root / "frames").mkdir()
+    (root / "frames" / "a.jpg").write_bytes(b"jpeg")
+    inputs = {"video": "job://media/lecture.mp4", "frame": "job://frames/a.jpg"}
+    options = {"out_dir": str(root)}
+    wanted = {}
+    for stage in ("proofread", "media", "frames", "organize"):
+        queue.enqueue(f"job-{stage}", stage, {"options": options, "inputs": inputs}, requires=["manual"])
+    transport = deployment.node.http
+    for _ in range(4):
+        task = transport.claim(deployment.worker_id, {"manual"})  # 夹具里在线的节点没有这项能力，不会抢走
+        assert task is not None
+        wanted[task.stage] = task.payload["input_files"]
+    assert "media/lecture.mp4" not in wanted["proofread"] and "media/lecture.mp4" not in wanted["organize"]
+    assert "media/lecture.mp4" in wanted["media"] and "media/lecture.mp4" in wanted["frames"]
+    assert all("frames/a.jpg" in files for files in wanted.values())
+
+
+def test_a_cached_video_is_not_uploaded_again_by_later_stages(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    from course2md.worker import client as worker_client
+
+    monkeypatch.setattr(worker_client, "SMALL_FILE_BYTES", 4)  # 测试里的"视频"只有几个字节，按大文件处理
+    node = RemoteWorker(Mock(), set(), tmp_path)
+    (tmp_path / "media").mkdir()
+    (tmp_path / "media" / "lecture.mp4").write_bytes(b"cached-video")
+    (tmp_path / "notes").mkdir()
+    node._before["t"] = node._files(tmp_path)
+    node._fetched["t"] = set()
+    (tmp_path / "notes" / "a.md").write_text("new note", encoding="utf-8")  # 本阶段新产生的
+
+    uploaded = node.upload_outputs("t", tmp_path)
+    assert list(uploaded) == ["notes/a.md"]  # 缓存着的视频没变，不再上传
+
+    # 重新运行下载阶段：输出引用了这份缓存的视频，而它不是从 Hub 取回的，必须上传，Hub 才会有它
+    assert "media/lecture.mp4" in node.upload_outputs("t", tmp_path, referenced={"media/lecture.mp4"})
+    # 如果它是这个任务从 Hub 取回的输入，就不用传回去
+    node._fetched["t"] = {"media/lecture.mp4"}
+    assert "media/lecture.mp4" not in node.upload_outputs("t", tmp_path, referenced={"media/lecture.mp4"})
+
+
+def test_node_cleanup_removes_only_the_media_directory(tmp_path):
+    from course2md.stages.base import StageContext
+    from course2md.stages.cleanup import NodeCleanupStage
+    from course2md.stages.options import JobOptions
+
+    (tmp_path / "media").mkdir()
+    (tmp_path / "media" / "a.mp4").write_bytes(b"v")
+    (tmp_path / "media" / ".b.mp4.part").write_bytes(b"p")
+    (tmp_path / "frames").mkdir()
+    (tmp_path / "frames" / "f.jpg").write_bytes(b"j")
+    NodeCleanupStage().run(StageContext(JobOptions(source="x", out_dir=tmp_path)))
+    assert not (tmp_path / "media").exists()
+    assert (tmp_path / "frames" / "f.jpg").is_file()  # 只清理视频
+    NodeCleanupStage().run(StageContext(JobOptions(source="x", out_dir=tmp_path)))  # 没有视频目录时什么都不做

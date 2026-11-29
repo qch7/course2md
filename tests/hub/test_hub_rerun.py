@@ -198,3 +198,22 @@ def test_rerun_between_two_stages_keeps_a_later_saved_stop(local_app):
     job = client.post(f"/api/v1/jobs/{job_id}/rerun", json={"from_stage": "media"}).json()["job"]
     assert job["until"] == "output"  # 保存的设置不早于起始阶段，沿用
     _wait(client, job_id)
+
+
+def test_the_local_app_does_not_dispatch_node_cleanup_to_its_own_nodes(local_app):
+    """本机节点与 Hub 共用任务目录，视频由 Hub 一侧的清理处理，不需要再给它们派节点清理任务。"""
+    client = local_app
+    job_id = client.post(
+        "/api/v1/jobs",
+        json={
+            "source": "lecture.mp4",
+            "agent": "none",
+            "proofread": False,
+            "frames": False,
+            "delete_video": True,
+            "delete_node_video": True,
+        },
+    ).json()["id"]
+    _wait(client, job_id)
+    stages = [task["stage"] for task in client.get(f"/api/v1/jobs/{job_id}/tasks").json()["tasks"]]
+    assert "node_cleanup" not in stages

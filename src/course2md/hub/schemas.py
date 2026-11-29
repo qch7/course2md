@@ -55,7 +55,8 @@ class CreateJobRequest(_Body):
     agent_provider: str | None = None
     agent_model: str | None = None
     keep_audio: bool | None = None
-    delete_video: bool | None = Field(None, description="成功后清理本任务下载的视频")
+    delete_video: bool | None = Field(None, description="整理完成后清理 Hub 上本任务下载的视频")
+    delete_node_video: bool | None = Field(None, description="整理完成后清理各计算节点上缓存的视频")
     overwrite: bool | None = Field(None, description="确认覆盖已有的整理结果")
     until: str | None = Field(
         None,

@@ -8,7 +8,11 @@ import { session } from "@/stores/session";
 import { showError, toast } from "@/stores/ui";
 import { agentName, dateTime, duration, fileSize, stageIndex, stageNames, statusNames } from "@/utils/format";
 
-const extraStageNames: Record<string, string> = { chat: "对话", cleanup: "清理视频" };
+const extraStageNames: Record<string, string> = {
+  chat: "对话",
+  cleanup: "清理 Hub 视频",
+  node_cleanup: "清理节点视频",
+};
 const artifactKinds: Record<string, string> = {
   video: "视频",
   frames: "关键帧",

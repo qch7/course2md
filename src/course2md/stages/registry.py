@@ -9,7 +9,7 @@ from typing import Any
 
 from .base import BaseStage
 from .chat import ChatStage
-from .cleanup import CleanupStage
+from .cleanup import CleanupStage, NodeCleanupStage
 from .download import DownloadStage
 from .frames import FramesStage
 from .media import MediaStage
@@ -29,6 +29,7 @@ _STAGES: tuple[StageType, ...] = (
     OrganizeStage,
     ChatStage,
     CleanupStage,
+    NodeCleanupStage,
     SessionsStage,  # 不属于主流程：由 Hub 在解析来源时单独派发
 )
 

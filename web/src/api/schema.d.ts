@@ -1386,6 +1386,11 @@ export interface components {
       /** Default Out */
       default_out?: string | null;
       /**
+       * Delete Node Video
+       * @default true
+       */
+      delete_node_video: boolean;
+      /**
        * Delete Video
        * @default true
        */
@@ -1594,8 +1599,13 @@ export interface components {
       /** Course Id */
       course_id?: string | null;
       /**
+       * Delete Node Video
+       * @description 整理完成后清理各计算节点上缓存的视频
+       */
+      delete_node_video?: boolean | null;
+      /**
        * Delete Video
-       * @description 成功后清理本任务下载的视频
+       * @description 整理完成后清理 Hub 上本任务下载的视频
        */
       delete_video?: boolean | null;
       /**

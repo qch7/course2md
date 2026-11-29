@@ -1,9 +1,10 @@
-import { expect, it } from "vitest";
-import type { Job } from "@/api/client";
+import { afterEach, expect, it, vi } from "vitest";
+
+import { client, type Job } from "@/api/client";
 
 import { store } from "./jobs";
 import { queryClient } from "./query";
-import { options, resetSession, session } from "./session";
+import { loadConfig, options, resetSession, session } from "./session";
 
 it("clears account data, query results and private options together", () => {
   session.user = { id: "a", username: "Alice", role: "admin", disabled: false };
@@ -18,4 +19,18 @@ it("clears account data, query results and private options together", () => {
   expect(options.agentChoices).toEqual({});
   expect(options.outDir).toBe("");
   expect(store.jobs.size).toBe(0);
+});
+
+afterEach(() => vi.restoreAllMocks());
+
+it("keeps the Hub and node video cleanup options separate", async () => {
+  vi.spyOn(client, "GET").mockResolvedValue({
+    data: { delete_video: true, delete_node_video: false, default_formats: [], agent_choices: {} },
+    response: new Response(),
+  } as never);
+  await loadConfig();
+  expect(options.deleteVideo).toBe(true);
+  expect(options.deleteNodeVideo).toBe(false);
+  resetSession();
+  expect(options.deleteNodeVideo).toBe(true); // 重置回默认：整理完成后两处都清理
 });

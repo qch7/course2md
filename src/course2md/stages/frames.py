@@ -19,6 +19,7 @@ class FramesStage(BaseStage[list[Transcript], list[FrameSet]]):
     name: ClassVar[str] = "frames"
     label: ClassVar[str] = "画面"
     cache_options: ClassVar[tuple[str, ...] | None] = ("out_dir", "frame_interval", "frame_selector")
+    needs_media: ClassVar[bool] = True
 
     @classmethod
     def requires(cls, options: JobOptions, inputs: list[Transcript] | None = None) -> list[str]:

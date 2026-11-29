@@ -34,7 +34,8 @@ class JobOptions:
     llm: LlmConfig = field(default_factory=LlmConfig)
     agent: AgentConfig = field(default_factory=AgentConfig)
     keep_audio: bool = False
-    delete_video: bool = False
+    delete_video: bool = False  # 整理完成后清理 Hub 上下载的视频
+    delete_node_video: bool = False  # 整理完成后清理各计算节点上缓存的视频
     frame_selector: str = DEFAULT_SELECTOR
     # 运行到哪个阶段为止（含该阶段）。不属于任何阶段的缓存选项：提前停下后从下一阶段继续，已完成的阶段原样复用。
     until: str = "organize"
