@@ -56,6 +56,7 @@ Anki 导出使用课程工作区中的结构化记录；Obsidian 同步只复制
 | 目录 | 职责 |
 |---|---|
 | `src/course2md/stages/` | 流水线阶段（download、media、frames、proofread、output、organize）、chat、cleanup 与 sessions（在节点上列出课次）任务、阶段注册表、任务选项、产物格式、执行器 |
+| `src/course2md/hub/service/storage.py` | 存储管理：按课次统计任务目录里的产物类型并按类型清理（只删文件、保留阶段记录） |
 | `src/course2md/pipeline.py` | 编排阶段、选择主音轨、写出 `job.json`、清理下载的视频 |
 | `src/course2md/core/` | 基础设施：数据库与迁移、阶段任务队列、账号、凭证加密、笔记版本（不含业务领域逻辑） |
 | `src/course2md/storage/` | 按内容寻址的产物存储 |

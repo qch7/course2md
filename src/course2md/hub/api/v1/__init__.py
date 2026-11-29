@@ -6,10 +6,10 @@
 
 from fastapi import APIRouter
 
-from . import artifacts, compute, courses, jobs, system, transfer, versions
+from . import artifacts, compute, courses, jobs, storage, system, transfer, versions
 
 router = APIRouter()
-for module in (system, courses, jobs, artifacts, versions, compute, transfer):
+for module in (system, courses, jobs, artifacts, versions, storage, compute, transfer):
     router.include_router(module.router)
 
 __all__ = ["router"]

@@ -257,6 +257,7 @@ async function removeGroup(group: Group): Promise<void> {
         ><AppIcon name="transfer" />课程互传</RouterLink
       >
       <RouterLink to="/trash" @click="ui.sidebarOpen = false"><AppIcon name="trash" />回收站</RouterLink>
+      <RouterLink to="/storage" @click="ui.sidebarOpen = false"><AppIcon name="storage" />存储</RouterLink>
       <RouterLink to="/workers" @click="ui.sidebarOpen = false">
         <AppIcon name="server" />计算服务
         <span v-if="meshStatus" class="nav-badge" :class="meshStatus.cls">{{ meshStatus.badge }}</span>

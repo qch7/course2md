@@ -80,6 +80,12 @@ class RerunRequest(_Body):
     until: str | None = Field(None, description="运行到哪个阶段为止（含该阶段）；默认跑到整理")
 
 
+class StorageCleanupRequest(_Body):
+    job_ids: list[str] = Field(default_factory=list, description="要清理的课次任务编号")
+    kinds: list[str] = Field(default_factory=list, description="要清理的产物类型：video、audio、frames")
+    dry_run: bool = Field(False, description="只统计会释放多少空间，不删除")
+
+
 class WorkerTokenRequest(_Body):
     name: str = Field("", description="节点名称，便于在计算服务页识别")
     personal: bool | None = Field(None, description="管理员创建只处理自己任务的个人节点；默认创建共享节点")
