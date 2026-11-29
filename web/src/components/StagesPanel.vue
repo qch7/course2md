@@ -6,7 +6,7 @@ import { client, type Job, unwrap } from "@/api/client";
 import { absorb, isBusy, watchJob } from "@/stores/jobs";
 import { session } from "@/stores/session";
 import { showError, toast } from "@/stores/ui";
-import { agentName, dateTime, duration, fileSize, stageNames, statusNames } from "@/utils/format";
+import { agentName, dateTime, duration, fileSize, stageIndex, stageNames, statusNames } from "@/utils/format";
 
 const extraStageNames: Record<string, string> = { chat: "对话", cleanup: "清理视频" };
 const artifactKinds: Record<string, string> = {
@@ -36,6 +36,16 @@ watch(
 );
 
 const fromStage = ref("organize");
+// 运行到哪个阶段：沿用课次保存的设置。只选了「下载」的课次重新运行（例如重试下载）不该悄悄跑完整条流水线；
+// 保存的设置早于起始阶段时（例如只下载过、现在要重新整理）跑到最后一个阶段
+function defaultUntil(from: string): string {
+  const saved = props.job.until ?? "organize";
+  return stageIndex(saved) >= stageIndex(from) ? saved : "organize";
+}
+const until = ref(defaultUntil(fromStage.value));
+watch(fromStage, (value) => {
+  until.value = defaultUntil(value);
+});
 const agent = ref(props.job.agent === "builtin" ? "none" : (props.job.agent ?? "none"));
 const llmModel = ref("");
 const agents = computed(() => Object.keys(session.config?.agents ?? {}));
@@ -47,7 +57,12 @@ async function rerun(): Promise<void> {
     const data = await unwrap(
       client.POST("/api/v1/jobs/{job_id}/rerun", {
         params: { path: { job_id: props.job.id } },
-        body: { from_stage: fromStage.value, agent: agent.value, llm_model: llmModel.value || null },
+        body: {
+          from_stage: fromStage.value,
+          until: until.value,
+          agent: agent.value,
+          llm_model: llmModel.value || null,
+        },
       }),
     );
     absorb(data.job);
@@ -125,6 +140,19 @@ async function rerun(): Promise<void> {
           <span>起始阶段</span>
           <select v-model="fromStage">
             <option v-for="(label, name) in stageNames" :key="name" :value="name">{{ label }}</option>
+          </select>
+        </label>
+        <label class="field compact">
+          <span>运行到</span>
+          <select v-model="until">
+            <option
+              v-for="(label, name) in stageNames"
+              :key="name"
+              :value="name"
+              :disabled="stageIndex(name) < stageIndex(fromStage)"
+            >
+              {{ label }}
+            </option>
           </select>
         </label>
         <label class="field compact">

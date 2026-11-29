@@ -117,6 +117,21 @@ def job_tasks(manager: JobManager, job_id: str, user: User = LOCAL_USER) -> list
 STAGE_ORDER = PIPELINE_STAGES
 
 
+def _rerun_until(body: dict, saved: str, from_stage: str) -> str:
+    """重新运行要跑到哪个阶段。
+
+    请求里没有说明时沿用任务原来保存的设置：只选了「下载」的课次，重新运行（例如重试下载）不应该悄悄变成
+    跑完整条流水线。原来的设置早于起始阶段时（例如只下载过、现在要从「整理」开始）跑到最后一个阶段。
+    """
+    kept = (
+        saved if saved in STAGE_ORDER and STAGE_ORDER.index(saved) >= STAGE_ORDER.index(from_stage) else STAGE_ORDER[-1]
+    )
+    until = parse_until(body.get("until"), default=kept)
+    if STAGE_ORDER.index(until) < STAGE_ORDER.index(from_stage):
+        raise ValueError("until 不能早于 from_stage")
+    return until
+
+
 def rerun_job(manager: JobManager, job_id: str, body: dict, user: User = LOCAL_USER) -> dict:
     """从指定阶段重新运行，之前阶段在输入与设置不变时复用已有结果。可换整理后端与模型。"""
     ensure_ready()
@@ -124,15 +139,13 @@ def rerun_job(manager: JobManager, job_id: str, body: dict, user: User = LOCAL_U
     from_stage = body.get("from_stage") or "organize"
     if from_stage not in STAGE_ORDER:
         raise ValueError(f"from_stage 可选 {', '.join(STAGE_ORDER)}")
-    until = parse_until(body.get("until"))
-    if STAGE_ORDER.index(until) < STAGE_ORDER.index(from_stage):
-        raise ValueError("until 不能早于 from_stage")
     with manager.locked():
         if job.status in ACTIVE_STATUSES:
             raise ValueError(f"「{job.title}」正在整理中，请等待当前任务完成")
         if job.options is None:
             raise ValueError("这个任务没有保存运行设置，请重新创建任务")
         options = job.options
+        until = _rerun_until(body, options.until, from_stage)
         if any(key in body for key in ("agent", "agent_provider", "agent_model")):
             from ...agents import AgentError
 

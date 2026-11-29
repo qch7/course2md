@@ -2799,7 +2799,7 @@ export interface components {
       llm_model?: string | null;
       /**
        * Until
-       * @description 运行到哪个阶段为止（含该阶段）；默认跑到整理
+       * @description 运行到哪个阶段为止（含该阶段）；不填沿用课次保存的设置（早于 from_stage 时跑到整理）
        */
       until?: string | null;
     } & {

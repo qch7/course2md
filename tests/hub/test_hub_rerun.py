@@ -160,3 +160,41 @@ def test_until_is_validated(local_app):
     _wait(client, job_id)
     response = client.post(f"/api/v1/jobs/{job_id}/rerun", json={"from_stage": "output", "until": "media"})
     assert response.status_code == 400 and "until" in response.json()["error"]
+
+
+def test_rerun_keeps_the_stage_the_job_was_told_to_stop_at(local_app):
+    """只选了「下载」的课次，重新运行（例如重试下载）不该悄悄变成跑完整条流水线。"""
+    client = local_app
+    job_id = client.post(
+        "/api/v1/jobs",
+        json={"source": "lecture.mp4", "agent": "none", "proofread": False, "frames": False, "until": "download"},
+    ).json()["id"]
+    assert _wait(client, job_id)["until"] == "download"
+
+    response = client.post(f"/api/v1/jobs/{job_id}/rerun", json={"from_stage": "download"})  # 没有说明 until
+    assert response.status_code == 200, response.text
+    job = _wait(client, job_id)
+    assert job["until"] == "download" and "已完成到「下载」阶段" in job["message"]
+    assert client.calls["transcribe"] == 0  # 没有转写
+
+    # 明确说明时按说明来；从更靠后的阶段开始时原来的设置不再适用，跑到最后
+    job = client.post(f"/api/v1/jobs/{job_id}/rerun", json={"from_stage": "download", "until": "media"}).json()["job"]
+    assert job["until"] == "media"
+    _wait(client, job_id)
+    assert client.calls["transcribe"] == 1
+    response = client.post(f"/api/v1/jobs/{job_id}/rerun", json={"from_stage": "output"})
+    assert response.status_code == 200, response.text
+    assert response.json()["job"]["until"] == "organize"
+    _wait(client, job_id)
+
+
+def test_rerun_between_two_stages_keeps_a_later_saved_stop(local_app):
+    client = local_app
+    job_id = client.post(
+        "/api/v1/jobs",
+        json={"source": "lecture.mp4", "agent": "none", "proofread": False, "frames": False, "until": "output"},
+    ).json()["id"]
+    _wait(client, job_id)
+    job = client.post(f"/api/v1/jobs/{job_id}/rerun", json={"from_stage": "media"}).json()["job"]
+    assert job["until"] == "output"  # 保存的设置不早于起始阶段，沿用
+    _wait(client, job_id)
