@@ -4,6 +4,7 @@
 @import "./buttons.css"; /* 按钮 */
 @import "./shell.css"; /* 应用外壳：侧栏与主区 */
 @import "./new-course.css"; /* 新建课程页 */
+@import "./stage-range.css"; /* 阶段轨道滑条（新建课程、阶段重新运行） */
 @import "./job.css"; /* 课程视图：对话、笔记、运行输出 */
 @import "./admin.css"; /* 管理页面与版本历史 */
 @import "./dialogs.css"; /* 对话框 */

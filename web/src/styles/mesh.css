@@ -321,7 +321,7 @@
 }
 .nav-badge {
   margin-left: auto;
-  padding: 1px 7px;
+  padding: 0 6px;
   border-radius: 999px;
   background: var(--sunken);
   color: var(--muted);
