@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,41 @@ MAX_BLOB_BYTES = 2 * 1024 * 1024 * 1024
 # 单个分块的上限。节点每块只传 32 MB 左右，远低于 Cloudflare 等代理对单个请求体的限制（免费版 100 MB）
 MAX_PART_BYTES = 64 * 1024 * 1024
 MAX_PARTS = MAX_BLOB_BYTES // (1024 * 1024)
+
+
+# 已算过的文件摘要：{(路径, 大小, 修改时间): 摘要}。几百 MB 的视频每次响应前都整体哈希一遍，
+# 磁盘慢时节点还没收到第一个字节就超时了；文件没变（大小与修改时间相同）就不必重算。
+_DIGESTS: dict[tuple[str, int, int], str] = {}
+_DIGESTS_LIMIT = 512
+_DIGESTS_LOCK = threading.Lock()
+
+
+def _digest_key(path: Path) -> tuple[str, int, int]:
+    stat = path.stat()
+    return str(path.resolve()), stat.st_size, stat.st_mtime_ns
+
+
+def remember_digest(path: Path, digest: str) -> None:
+    """已知的摘要（例如刚发布的上传文件，摘要在上传时就校验过）直接登记，首次下载不用再哈希。"""
+    try:
+        key = _digest_key(path)
+    except OSError:
+        return
+    with _DIGESTS_LOCK:
+        if len(_DIGESTS) >= _DIGESTS_LIMIT:
+            _DIGESTS.clear()
+        _DIGESTS[key] = digest
+
+
+def cached_digest(path: Path) -> str:
+    key = _digest_key(path)
+    with _DIGESTS_LOCK:
+        known = _DIGESTS.get(key)
+    if known is not None:
+        return known
+    digest = file_digest(path)
+    remember_digest(path, digest)
+    return digest
 
 
 class Unauthorized(HTTPException):
@@ -196,10 +232,11 @@ def task_file(task_id: str, rel: str, request: Request, worker=Depends(current_w
         raise HTTPException(status_code=400, detail=str(exc)) from None
     if not target.is_relative_to(root.resolve()) or not target.is_file():
         raise HTTPException(status_code=404, detail="文件不存在")
-    digest = file_digest(target)
+    digest = cached_digest(target)
     headers = {"ETag": f'"{digest}"', "X-Content-SHA256": digest}
     if request.headers.get("if-none-match") == headers["ETag"]:
         return Response(status_code=304, headers=headers)
+    # FileResponse 支持 Range / If-Range：节点中途断开后只续传没收到的部分
     return FileResponse(target, media_type="application/octet-stream", headers=headers)
 
 
@@ -337,6 +374,8 @@ def complete(task_id: str, body: CompleteBody, request: Request, worker=Depends(
             )
         except LeaseLost as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from None
+    for target, blob_digest in targets.items():
+        remember_digest(target, blob_digest)
     _drop_published_blobs(queue, sizes)
     return {"result": digest}
 

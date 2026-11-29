@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import shutil
 import threading
 import time
@@ -28,6 +29,9 @@ from .runner import WorkerRunner
 # 超过这个大小的文件分块上传。每块 32 MB，远低于常见反向代理对单个请求体的限制（Cloudflare 免费版 100 MB）
 UPLOAD_CHUNK_BYTES = 32 * 1024 * 1024
 UPLOAD_PART_ATTEMPTS = 3
+DOWNLOAD_BLOCK_BYTES = 64 * 1024
+DOWNLOAD_ATTEMPTS = 5  # 传输中断后的重试次数，每次用 Range 续传
+DOWNLOAD_TIMEOUT = (15, 120)  # (连接, 读取)：读取按每次等待数据计，不是整个下载的时限
 PART_TIMEOUT = 300
 ASSEMBLE_TIMEOUT = 600  # Hub 拼接并校验整个文件，几百 MB 需要数秒到数十秒
 # 阶段没有成功提交时保留的目录：下载好的视频（含没下完的 .part，可续传）
@@ -158,33 +162,74 @@ class HttpTransport:
 
     # ------------------------------------------------------------ 文件
     def download(self, task_id: str, relative: str, target: Path) -> bool:
-        headers = {"If-None-Match": f'"{file_digest(target)}"'} if target.is_file() else {}
-        with self.session.get(
-            self._url(f"tasks/{task_id}/files"),
-            params={"rel": relative},
-            headers=headers,
-            stream=True,
-            timeout=self.timeout,
-        ) as response:
-            if response.status_code == 304:
-                return True
-            if response.status_code == 404:
-                return False
-            if response.status_code >= 400:
-                raise HubError(f"下载 {relative} 失败：{_detail(response)}")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            temp = target.with_name(f".{target.name}.part")
-            try:
-                with temp.open("wb") as handle:
-                    for block in response.iter_content(1024 * 1024):
-                        handle.write(block)
-                expected = response.headers.get("X-Content-SHA256")
-                if expected and file_digest(temp) != expected:
-                    raise HubError(f"下载 {relative} 的内容摘要不符，请重试")
+        """从 Hub 取回任务目录里的文件。返回 False 表示 Hub 上没有这个文件。
+
+        文件没变（摘要与本地一致）时 Hub 返回 304，不重复传输。大文件可能传到一半断开（读超时、代理断流）：
+        没收完的内容保存在 ``.part``，重试时用 Range 只取剩下的，几百 MB 的视频不必从头再来。
+        """
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temp = target.with_name(f".{target.name}.part")
+        for round_ in range(2):  # 第二轮：续传出来的文件与 Hub 上的摘要对不上（Hub 上的文件换过了），丢弃重来
+            outcome = self._fetch_file(task_id, relative, target, temp)
+            if isinstance(outcome, bool):
+                return outcome
+            expected, resumed = outcome
+            if not expected or file_digest(temp) == expected:
                 os.replace(temp, target)
-            finally:
-                temp.unlink(missing_ok=True)
-            return True
+                return True
+            temp.unlink(missing_ok=True)
+            if not resumed or round_ == 1:
+                raise HubError(f"下载 {relative} 的内容摘要不符，请重试")
+        raise HubError(f"下载 {relative} 失败")  # pragma: no cover  循环内必然返回或抛出
+
+    def _fetch_file(self, task_id: str, relative: str, target: Path, temp: Path) -> bool | tuple[str | None, bool]:
+        """把文件取到 temp：返回 (整个文件的摘要, 是否从已有分块续传)；304 / 404 直接返回 True / False。"""
+        url = self._url(f"tasks/{task_id}/files")
+        expected = etag = None
+        resumed = False
+        failures = 0
+        while True:
+            have = temp.stat().st_size if temp.is_file() else 0
+            headers = {}
+            if have:
+                headers["Range"] = f"bytes={have}-"
+                if etag:
+                    headers["If-Range"] = etag
+                resumed = True
+            elif target.is_file():
+                headers["If-None-Match"] = f'"{file_digest(target)}"'
+            try:
+                with self.session.get(
+                    url, params={"rel": relative}, headers=headers, stream=True, timeout=DOWNLOAD_TIMEOUT
+                ) as response:
+                    status = response.status_code
+                    if status in (304, 404):
+                        return status == 304
+                    if status == 416:  # 本地分块与 Hub 上的文件对不上（比文件还长）：丢掉重来
+                        temp.unlink(missing_ok=True)
+                        resumed = False
+                        continue
+                    if status >= 400:
+                        raise HubError(f"下载 {relative} 失败：{_detail(response)}")
+                    etag = response.headers.get("ETag") or etag
+                    expected = response.headers.get("X-Content-SHA256") or expected
+                    total = _total_size(response)
+                    with temp.open("ab" if status == 206 else "wb") as handle:
+                        # 块要小：连接中途断开时，正在读的那一块会整块丢失，1 MB 的块断流时什么都落不了盘
+                        for block in response.iter_content(DOWNLOAD_BLOCK_BYTES):
+                            handle.write(block)
+                if total is not None and temp.stat().st_size < total:
+                    raise requests.ConnectionError("连接提前关闭，内容不完整")
+            except requests.RequestException as exc:
+                failures += 1
+                if failures >= DOWNLOAD_ATTEMPTS:
+                    received = temp.stat().st_size / 1048576 if temp.is_file() else 0
+                    raise HubError(
+                        f"下载 {relative} 中断（重试 {failures} 次仍失败，已收到 {received:.0f} MB 并保留，重新运行会续传）：{exc}"
+                    ) from exc
+                time.sleep(min(2.0**failures, 15.0))
+                continue
+            return expected, resumed
 
     def upload(self, path: Path, digest: str, progress: UploadProgress | None = None) -> None:
         """上传一个文件。超过 UPLOAD_CHUNK_BYTES 的文件分块上传，其余一次传完。
@@ -248,6 +293,15 @@ class HttpTransport:
                 if attempt == UPLOAD_PART_ATTEMPTS - 1:
                     raise
                 time.sleep(min(2.0**attempt, 10.0))
+
+
+def _total_size(response: requests.Response) -> int | None:
+    """响应对应的整个文件的字节数：206 看 Content-Range，200 看 Content-Length；Hub 没给时返回 None。"""
+    if response.status_code == 206:
+        match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", response.headers.get("Content-Range", ""))
+        return int(match[3]) if match else None
+    length = response.headers.get("Content-Length", "")
+    return int(length) if length.isdecimal() else None
 
 
 def _detail(response: requests.Response) -> str:

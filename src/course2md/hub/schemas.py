@@ -77,7 +77,10 @@ class RerunRequest(_Body):
     agent_model: str | None = None
     llm_model: str | None = Field(None, description="换用的内置整理 / 校对模型")
     detail: bool | None = None
-    until: str | None = Field(None, description="运行到哪个阶段为止（含该阶段）；默认跑到整理")
+    until: str | None = Field(
+        None,
+        description="运行到哪个阶段为止（含该阶段）；不填沿用课次保存的设置（早于 from_stage 时跑到整理）",
+    )
 
 
 class RestartRequest(_Body):
