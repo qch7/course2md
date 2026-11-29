@@ -774,6 +774,18 @@
             ],
             "title": "Title"
           },
+          "until": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "运行到哪个阶段为止（含该阶段）：download、media、frames、proofread、output、organize；默认跑完",
+            "title": "Until"
+          },
           "views": {
             "anyOf": [
               {
@@ -1519,6 +1531,11 @@
           "title": {
             "default": "",
             "title": "Title",
+            "type": "string"
+          },
+          "until": {
+            "default": "organize",
+            "title": "Until",
             "type": "string"
           },
           "week": {
@@ -2459,6 +2476,18 @@
             ],
             "description": "换用的内置整理 / 校对模型",
             "title": "Llm Model"
+          },
+          "until": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "运行到哪个阶段为止（含该阶段）；默认跑到整理",
+            "title": "Until"
           }
         },
         "title": "RerunRequest",

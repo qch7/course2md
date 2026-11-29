@@ -7,14 +7,30 @@ let justResolved = "";
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 
-import { ApiError, client, type Course, type CreateJobRequest, type Session, unwrap } from "@/api/client";
+import {
+  ApiError,
+  client,
+  type Course,
+  type CreateJobRequest,
+  type Job,
+  type Session,
+  unwrap,
+} from "@/api/client";
 import AppIcon from "@/components/AppIcon.vue";
 import BrandMark from "@/components/BrandMark.vue";
 import OptionsDialog from "@/components/OptionsDialog.vue";
 import { absorb, absorbCourse, dropJob, isBusy, store, watchJob } from "@/stores/jobs";
 import { isAdmin, options, session } from "@/stores/session";
 import { showError, toast, ui } from "@/stores/ui";
-import { agentName } from "@/utils/format";
+import {
+  agentName,
+  isPartial,
+  jobStatus,
+  nextStage,
+  stageIndex,
+  stageNames,
+  stageOrder,
+} from "@/utils/format";
 import { weekFor } from "@/utils/week";
 
 const props = defineProps<{ courseId?: string }>();
@@ -44,9 +60,35 @@ const visibleResolvers = computed(() =>
 const resolverLabels = computed(() => visibleResolvers.value.map((item) => item.label));
 const agents = computed(() => Object.keys(session.config?.agents ?? {}));
 
+function jobOf(item: Session): Job | undefined {
+  return [...store.jobs.values()].find((entry) => entry.out_dir === item.folder);
+}
+
 function sessionBusy(item: Session): boolean {
-  const job = [...store.jobs.values()].find((entry) => entry.out_dir === item.folder);
+  const job = jobOf(item);
   return job ? isBusy(job) : ["queued", "running"].includes(item.status ?? "");
+}
+
+/** 只处理到中间某个阶段、可以直接继续的课次。 */
+function resumableJob(item: Session): Job | undefined {
+  const job = jobOf(item);
+  return job && isPartial(job) ? job : undefined;
+}
+
+const untilIndex = computed({
+  get: () => Math.max(0, stageIndex(options.until)),
+  set: (index: number) => {
+    options.until = stageOrder[Math.min(Math.max(index, 0), stageOrder.length - 1)];
+  },
+});
+const stopsEarly = computed(() => options.until !== "organize");
+
+/** 被整理开关关掉的阶段在滑块上变灰：它们会被跳过，不会真的执行。 */
+function stageSkipped(stage: string): boolean {
+  if (stage === "frames") return !options.refine || !options.frames;
+  if (stage === "proofread") return !options.refine || !options.proofread;
+  if (stage === "organize") return !options.refine;
+  return false;
 }
 
 const available = computed(() => sessions.value.filter((item) => !sessionBusy(item)));
@@ -152,6 +194,7 @@ function payload(ids: string[], replace: boolean): CreateJobRequest {
     frame_selector: options.frameSelector || null,
     keep_audio: options.keepAudio,
     delete_video: options.deleteVideo,
+    until: options.until,
     agent: options.agent,
     llm_base: options.llmBase || null,
     llm_model: options.llmModel || null,
@@ -175,6 +218,47 @@ function overwriteClosed(): void {
   overwriteResolve = null;
 }
 
+/** 已经处理到中间阶段的课次：从下一个阶段继续，之前的结果直接复用。 */
+async function resumeSessions(ids: string[]): Promise<{ ids: Set<string>; jobs: Job[] }> {
+  const choice = options.agentChoices[options.agent];
+  const handled = new Set<string>();
+  const jobs: Job[] = [];
+  for (const id of ids) {
+    const item = sessions.value.find((entry) => (entry.id ?? "") === id);
+    const job = item && resumableJob(item);
+    if (!job) continue;
+    handled.add(id);
+    const from = nextStage(job.until);
+    if (stageIndex(options.until) < stageIndex(from)) {
+      toast(`「${item.title}」已经处理到「${stageNames[job.until ?? ""]}」`);
+      continue;
+    }
+    const data = await unwrap(
+      client.POST("/api/v1/jobs/{job_id}/rerun", {
+        params: { path: { job_id: job.id } },
+        body: {
+          from_stage: from,
+          until: options.until,
+          agent: options.agent || "none",
+          llm_model: options.llmModel || null,
+          ...(choice ? { agent_provider: choice.provider, agent_model: choice.model } : {}),
+        },
+      }),
+    );
+    absorb(data.job);
+    watchJob(job.id);
+    jobs.push(data.job);
+  }
+  return { ids: handled, jobs };
+}
+
+function announce(jobs: Job[]): void {
+  if (!jobs[0]) return;
+  const verb = options.until === "download" ? "下载" : "整理";
+  toast(jobs.length > 1 ? `已加入 ${jobs.length} 个课次` : `已加入${verb}队列`);
+  router.push({ name: "job", params: { jobId: jobs[0].id } });
+}
+
 async function start(): Promise<void> {
   if (!options.formats.length) return showError("请至少选择一种转写输出格式");
   let ids = sessions.value.length
@@ -184,6 +268,9 @@ async function start(): Promise<void> {
   submitting.value = true;
   showError("");
   try {
+    const resumed = await resumeSessions(ids);
+    ids = ids.filter((id) => !resumed.ids.has(id));
+    if (sessions.value.length && !ids.length) return announce(resumed.jobs);
     let data;
     try {
       data = await unwrap(client.POST("/api/v1/jobs", { body: payload(ids, false) }));
@@ -208,10 +295,7 @@ async function start(): Promise<void> {
       absorb(job);
       watchJob(job.id);
     }
-    if (created[0]) {
-      toast(created.length > 1 ? `已加入 ${created.length} 个课次` : "已加入整理队列");
-      router.push({ name: "job", params: { jobId: created[0].id } });
-    }
+    announce([...resumed.jobs, ...created]);
   } catch (error) {
     showError(error);
   } finally {
@@ -219,7 +303,17 @@ async function start(): Promise<void> {
   }
 }
 
+const startLabel = computed(() =>
+  options.until === "download"
+    ? "开始下载"
+    : stopsEarly.value
+      ? `处理到${stageNames[options.until]}`
+      : "开始整理",
+);
+
 const agentHint = computed(() => {
+  if (stopsEarly.value)
+    return `只处理到「${stageNames[options.until]}」，视频与中间结果保存在 Hub，之后可在课程页继续处理。`;
   if (options.agent === "codex")
     return `本地筛选课件代表图，Codex 每批最多读取 ${session.config?.max_images ?? 12} 张，生成两版笔记。`;
   if (options.agent === "dsh") return "本地筛选课件代表图，DeepSeek Harness 分批读取后生成两版笔记。";
@@ -355,6 +449,9 @@ onMounted(() => {
               <small>
                 {{ [item.date, item.views ? `${item.views} 路机位` : ""].filter(Boolean).join(" · ") }}
                 <template v-if="sessionBusy(item)"> · 已在整理队列中</template>
+                <template v-else-if="resumableJob(item)">
+                  · {{ jobStatus(resumableJob(item)!) }}，可继续处理</template
+                >
                 <em
                   v-if="item.existing"
                   class="existing-badge"
@@ -370,7 +467,7 @@ onMounted(() => {
           <div class="launch-row">
             <label class="backend-select">
               <span>整理方式</span>
-              <select v-model="options.agent">
+              <select v-model="options.agent" :disabled="stopsEarly">
                 <option value="">内置模型</option>
                 <option v-for="name in agents" :key="name" :value="name">{{ agentName(name) }}</option>
               </select>
@@ -378,6 +475,26 @@ onMounted(() => {
             <button class="quiet-button options-button" type="button" @click="optionsDialog?.open()">
               <AppIcon name="settings" :size="16" />整理选项
             </button>
+            <label class="stage-slider" title="先把视频都下载下来，之后再慢慢处理；中间结果都保存在 Hub">
+              <span class="stage-slider-title">处理到「{{ stageNames[options.until] }}」</span>
+              <input
+                v-model.number="untilIndex"
+                type="range"
+                min="0"
+                :max="stageOrder.length - 1"
+                step="1"
+                aria-label="处理到哪个阶段"
+                :aria-valuetext="stageNames[options.until]"
+              />
+              <span class="stage-ticks" aria-hidden="true">
+                <i
+                  v-for="(stage, index) in stageOrder"
+                  :key="stage"
+                  :class="{ passed: index <= untilIndex, skipped: stageSkipped(stage) }"
+                  >{{ stageNames[stage] }}</i
+                >
+              </span>
+            </label>
             <button
               class="primary-button start-button"
               :disabled="
@@ -390,8 +507,8 @@ onMounted(() => {
                 submitting
                   ? "正在提交…"
                   : sessions.length > 1 && chosenCount > 1
-                    ? `开始整理 ${chosenCount} 个课次`
-                    : "开始整理"
+                    ? `${startLabel} ${chosenCount} 个课次`
+                    : startLabel
               }}
               <AppIcon v-if="!submitting" name="arrow" :size="16" />
             </button>
@@ -399,8 +516,8 @@ onMounted(() => {
           <div class="launch-row secondary">
             <p class="hint">{{ agentHint }}</p>
             <label class="cleanup-choice" title="保留已生成的转写稿、笔记与配图；本地导入的视频由你管理">
-              <input v-model="options.deleteVideo" type="checkbox" />
-              <span>完成后清理下载的视频</span>
+              <input v-model="options.deleteVideo" type="checkbox" :disabled="stopsEarly" />
+              <span>{{ stopsEarly ? "提前停下时保留视频" : "完成后清理下载的视频" }}</span>
             </label>
           </div>
         </section>

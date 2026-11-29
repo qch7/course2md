@@ -1528,6 +1528,11 @@ export interface components {
       /** Title */
       title?: string | null;
       /**
+       * Until
+       * @description 运行到哪个阶段为止（含该阶段）：download、media、frames、proofread、output、organize；默认跑完
+       */
+      until?: string | null;
+      /**
        * Views
        * @description 机位编号
        */
@@ -2039,6 +2044,11 @@ export interface components {
        * @default
        */
       title: string;
+      /**
+       * Until
+       * @default organize
+       */
+      until: string;
       /** Week */
       week?: number | null;
     } & {
@@ -2646,6 +2656,11 @@ export interface components {
        * @description 换用的内置整理 / 校对模型
        */
       llm_model?: string | null;
+      /**
+       * Until
+       * @description 运行到哪个阶段为止（含该阶段）；默认跑到整理
+       */
+      until?: string | null;
     } & {
       [key: string]: unknown;
     };

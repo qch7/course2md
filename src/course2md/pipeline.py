@@ -35,6 +35,7 @@ from .stages import (
 )
 from .stages.base import Progress, noop_progress
 from .stages.options import JobOptions
+from .stages.registry import PIPELINE_STAGES, stage_label
 from .util.text import ensure_dir
 
 __all__ = ["JobResult", "run_job", "run_stages"]
@@ -59,6 +60,23 @@ class JobResult:
     brief_notes: Path | None = None
     note_workspace: Path | None = None
     deleted_media: list[Path] = field(default_factory=list)
+    reached: str = ""  # 最后走完的阶段名；提前停下（options.until）时早于 organize
+
+
+def _reached(options: JobOptions, result: JobResult, stage: str) -> bool:
+    """记下已经走完的阶段，并判断是否就是用户要求停下的阶段（被选项关闭的阶段也算走过）。"""
+    result.reached = stage
+    return options.until == stage
+
+
+def _transcribe(ctx: StageContext, executor: Executor, result: JobResult, files: list[MediaFile]) -> MediaOutput:
+    """转写并选出笔记主音轨。"""
+    media = executor.run(MediaStage(), ctx, files)
+    primary = select_primary(media.transcripts)
+    result.primary_media = primary.stem
+    if len(media.transcripts) > 1:
+        ctx.progress("转写", 0.56, f"笔记主音轨：{primary.stem}，各机位转写分别保留", None)
+    return media
 
 
 def run_stages(ctx: StageContext, executor: Executor, result: JobResult) -> MediaOutput:
@@ -66,39 +84,46 @@ def run_stages(ctx: StageContext, executor: Executor, result: JobResult) -> Medi
 
     阶段之间的输入由这里推导。导入互传产物时，用同一段逻辑为各阶段重算缓存键
     （见 :mod:`course2md.jobs.stage_cache`），因此改动阶段顺序或输入时不会让两处漂移。
+    ``options.until`` 指定的阶段走完后就返回，result.reached 记录最后走完的阶段。
     """
     options = ctx.options
-    timed = ctx.progress
 
     # 下载：解析来源并把视频存进任务目录
     files = executor.run(DownloadStage(), ctx, None)
+    if _reached(options, result, "download"):
+        return MediaOutput(files=files)
 
     # 转写：抽音频并转写
-    media = executor.run(MediaStage(), ctx, files)
+    media = _transcribe(ctx, executor, result, files)
+    if _reached(options, result, "media"):
+        return media
     transcripts = media.transcripts
-    primary = select_primary(transcripts)
-    result.primary_media = primary.stem
-    if len(transcripts) > 1:
-        timed("转写", 0.56, f"笔记主音轨：{primary.stem}，各机位转写分别保留", None)
+    primary = next(item for item in transcripts if item.stem == result.primary_media)
 
-    # 画面：需要原视频，与媒体阶段同一节点
+    # 画面：视频保存在 Hub，由任意具备抽帧能力的节点处理
     frame_sets = []
     if options.ai and options.frames:
         frame_sets = executor.run(FramesStage(), ctx, transcripts)
+    if _reached(options, result, "frames"):
+        return media
 
     # 校对
     if options.ai and options.proofread:
         transcripts = executor.run(ProofreadStage(), ctx, transcripts)
         primary = next(item for item in transcripts if item.stem == primary.stem)
+    if _reached(options, result, "proofread"):
+        return media
 
     # 输出转写文件
     for item in transcripts:
         result.segments += len(item.segments)
         result.chars += sum(len(seg.text) for seg in item.segments)
         result.corrected += item.corrected
-    for files in executor.run(OutputStage(), ctx, transcripts):
-        result.transcripts_by_media[files.stem] = files.files
+    for output in executor.run(OutputStage(), ctx, transcripts):
+        result.transcripts_by_media[output.stem] = output.files
     result.transcripts = result.transcripts_by_media[primary.stem]
+    if _reached(options, result, "output"):
+        return media
 
     # 整理笔记
     if options.ai:
@@ -106,6 +131,7 @@ def run_stages(ctx: StageContext, executor: Executor, result: JobResult) -> Medi
         result.detailed_notes, result.brief_notes = notes.detailed, notes.brief
         result.notes = result.detailed_notes if options.detail else result.brief_notes
         result.note_workspace = notes.workspace
+    result.reached = "organize"
     return media
 
 
@@ -169,6 +195,8 @@ def run_job(
         "brief_notes": str(result.brief_notes) if result.brief_notes else None,
         "note_workspace": str(result.note_workspace) if result.note_workspace else None,
         "delete_video": options.delete_video,
+        "until": options.until,
+        "reached": result.reached,
         "frame_selector": options.frame_selector,
         "warnings": result.warnings,
         "timings": result.timings,
@@ -176,7 +204,8 @@ def run_job(
     manifest_path = options.out_dir / "job.json"
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     ctx.check()
-    if options.delete_video:
+    # 提前停下说明用户还要继续处理这些视频，只有走完整条流水线才清理
+    if options.delete_video and options.until == PIPELINE_STAGES[-1]:
         cleanup = getattr(executor, "cleanup", None)
         if cleanup:
             cleanup(ctx, media)
@@ -187,12 +216,11 @@ def run_job(
             manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         except OSError as exc:
             result.warnings.append(f"笔记已保存，清理结果记录失败（{exc}）")
-    timed(
-        "完成",
-        1.0,
-        f"完成（{result.backend}）：{result.segments} 段 / {result.chars} 字 / 校对 {result.corrected} 处",
-        None,
-    )
+    if options.until == PIPELINE_STAGES[-1]:
+        summary = f"完成（{result.backend}）：{result.segments} 段 / {result.chars} 字 / 校对 {result.corrected} 处"
+    else:
+        summary = f"已完成到「{stage_label(options.until)}」阶段"
+    timed("完成", 1.0, summary, None)
     return result
 
 

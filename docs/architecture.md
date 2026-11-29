@@ -22,6 +22,7 @@
 - **服务器部署（`course2md server`）**：默认以纯 Hub 运行（不启动内置节点），避免无算力服务器抢占任务；单机带算力服务器可通过 `--with-node` 显式启用本机节点。
 
 `pipeline.run_job` 依次把阶段交给执行器：命令行使用进程内执行器，Hub 使用队列执行器，计算阶段由具备相应能力的节点领取执行。
+`JobOptions.until` 指定运行到哪个阶段为止（含该阶段，默认 `organize`），它不属于任何阶段的 `cache_options`：提前停下的课次之后用「从某个阶段重新运行」从下一阶段继续，已完成的阶段原样复用；提前停下时不清理下载的视频。
 阶段之间只传递可序列化的产物；产物按内容哈希保存，同一任务重跑时在同任务与同用户作用域内复用未变更阶段的结果。
 
 Hub 为各课次独立推进流水线，同一课次的整理与后续对话按顺序执行；等待离线节点的课次不会阻塞其他课次。
@@ -54,7 +55,7 @@ Anki 导出使用课程工作区中的结构化记录；Obsidian 同步只复制
 
 | 目录 | 职责 |
 |---|---|
-| `src/course2md/stages/` | 流水线阶段（media、frames、proofread、output、organize）、chat、cleanup 与 sessions（在节点上列出课次）任务、阶段注册表、任务选项、产物格式、执行器 |
+| `src/course2md/stages/` | 流水线阶段（download、media、frames、proofread、output、organize）、chat、cleanup 与 sessions（在节点上列出课次）任务、阶段注册表、任务选项、产物格式、执行器 |
 | `src/course2md/pipeline.py` | 编排阶段、选择主音轨、写出 `job.json`、清理下载的视频 |
 | `src/course2md/core/` | 基础设施：数据库与迁移、阶段任务队列、账号、凭证加密、笔记版本（不含业务领域逻辑） |
 | `src/course2md/storage/` | 按内容寻址的产物存储 |

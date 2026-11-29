@@ -20,7 +20,7 @@ from ...jobs.records import CourseView
 from ...stages.registry import PIPELINE_STAGES, STAGE_LABELS
 from ..access import Forbidden, NotFound, server_mode
 from ..plugins import ensure_ready
-from .common import get_job, job_file, request_cancel, visible
+from .common import get_job, job_file, parse_until, request_cancel, visible
 from .stage_report import describe_task
 
 
@@ -124,6 +124,9 @@ def rerun_job(manager: JobManager, job_id: str, body: dict, user: User = LOCAL_U
     from_stage = body.get("from_stage") or "organize"
     if from_stage not in STAGE_ORDER:
         raise ValueError(f"from_stage 可选 {', '.join(STAGE_ORDER)}")
+    until = parse_until(body.get("until"))
+    if STAGE_ORDER.index(until) < STAGE_ORDER.index(from_stage):
+        raise ValueError("until 不能早于 from_stage")
     with manager.locked():
         if job.status in ACTIVE_STATUSES:
             raise ValueError(f"「{job.title}」正在整理中，请等待当前任务完成")
@@ -151,6 +154,7 @@ def rerun_job(manager: JobManager, job_id: str, body: dict, user: User = LOCAL_U
             options = replace(options, llm=replace(options.llm, model=str(body["llm_model"])))
         if "detail" in body:
             options = replace(options, detail=bool(body["detail"]))
+        options = replace(options, until=until)
         job.reuse = frozenset(STAGE_ORDER[: STAGE_ORDER.index(from_stage)])
         job.cancel = threading.Event()
         job.status, job.error, job.progress, job.stage = "queued", "", 0.0, "排队"

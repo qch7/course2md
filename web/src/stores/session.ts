@@ -28,6 +28,7 @@ const defaultOptions = () => ({
   detail: true,
   keepAudio: false,
   deleteVideo: true,
+  until: "organize" as string,
   llmBase: "",
   llmModel: "",
   agent: "",
