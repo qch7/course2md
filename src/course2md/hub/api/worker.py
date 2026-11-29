@@ -248,20 +248,39 @@ def complete(task_id: str, body: CompleteBody, request: Request, worker=Depends(
     with tempfile.TemporaryDirectory(prefix=".course2md-publish-", dir=root.parent) as directory:
         staged = {}
         for index, (target, digest) in enumerate(targets.items()):
-            staged[target] = queue.store.copy_to(digest, Path(directory) / str(index))
+            try:
+                staged[target] = queue.store.copy_to(digest, Path(directory) / str(index))
+            except (KeyError, FileNotFoundError):  # 检查之后恰好被另一个任务发布并删除了同一份内容
+                raise HTTPException(status_code=400, detail=f"文件 {target.name} 尚未上传") from None
 
         def publish() -> None:
             for target, temporary in staged.items():
                 target.parent.mkdir(parents=True, exist_ok=True)
                 temporary.replace(target)
 
+        sizes = {digest: path.stat().st_size for path, digest in zip(staged.values(), targets.values(), strict=True)}
         try:
             digest = queue.complete(
                 task_id, worker["id"], from_job_refs(body.output, root), body.warnings, body.model, publish=publish
             )
         except LeaseLost as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from None
+    _drop_published_blobs(queue, sizes)
     return {"result": digest}
+
+
+# 小文件留给定时回收即可；视频这类大文件已写进任务目录，再留一份在对象库里等于占两倍空间
+BLOB_DROP_MIN_BYTES = 1024 * 1024
+
+
+def _drop_published_blobs(queue: Any, sizes: dict[str, int]) -> None:
+    """文件发布到任务目录后立即删除对象库里的上传副本。
+
+    若另一个任务恰好也依赖同一份内容，它提交时会发现文件不在了，节点会据此重新上传（见 ``RemoteWorker``）。
+    """
+    for digest, size in sizes.items():
+        if size >= BLOB_DROP_MIN_BYTES and hasattr(queue.store, "delete"):
+            queue.store.delete(digest)
 
 
 @router.post("/tasks/{task_id}/fail", summary="报告失败或已取消")

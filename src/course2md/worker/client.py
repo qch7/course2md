@@ -237,8 +237,7 @@ class RemoteWorker(WorkerRunner):
         self._active_job_id = task.job_id
 
         def complete(task_id: str, worker_id: str, output: Any, warnings=None, model: str = "") -> str:
-            files = self.upload_outputs(task_id, root)
-            return original(task_id, worker_id, to_job_refs(output, root), warnings, model, files=files)
+            return self._complete_with_retry(original, task_id, root, worker_id, output, warnings, model)
 
         self.transport.complete = complete  # type: ignore[method-assign]
         try:
@@ -248,6 +247,22 @@ class RemoteWorker(WorkerRunner):
             self._before.pop(task.id, None)
             self._cleanup_temp(root)
             self._active_job_id = None
+
+    def _complete_with_retry(
+        self, complete: Callable[..., str], task_id: str, root: Path, worker_id: str, output: Any, warnings, model: str
+    ) -> str:
+        """上传本阶段的文件并提交；Hub 说文件尚未上传时重新上传再提交一次。
+
+        另一个任务提交了相同内容时，Hub 发布后会立即删除对象库里的上传副本，晚到的提交就会遇到这种情况。
+        """
+        refs = to_job_refs(output, root)
+        files = self.upload_outputs(task_id, root)
+        try:
+            return complete(task_id, worker_id, refs, warnings, model, files=files)
+        except HubError as exc:
+            if "尚未上传" not in str(exc):
+                raise
+            return complete(task_id, worker_id, refs, warnings, model, files=self.upload_outputs(task_id, root))
 
     @staticmethod
     def _cleanup_temp(root: Path) -> None:
