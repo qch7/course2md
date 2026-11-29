@@ -2737,6 +2737,301 @@
         "title": "SetupRequest",
         "type": "object"
       },
+      "StorageCatalogItem": {
+        "additionalProperties": true,
+        "properties": {
+          "cleanable": {
+            "default": false,
+            "title": "Cleanable",
+            "type": "boolean"
+          },
+          "impact": {
+            "default": "",
+            "title": "Impact",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "default": "",
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "StorageCatalogItem",
+        "type": "object"
+      },
+      "StorageCleanupJob": {
+        "additionalProperties": true,
+        "properties": {
+          "freed": {
+            "default": 0,
+            "title": "Freed",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "removed": {
+            "default": 0,
+            "title": "Removed",
+            "type": "integer"
+          },
+          "skipped": {
+            "default": "",
+            "title": "Skipped",
+            "type": "string"
+          },
+          "title": {
+            "default": "",
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "StorageCleanupJob",
+        "type": "object"
+      },
+      "StorageCleanupRequest": {
+        "additionalProperties": true,
+        "properties": {
+          "dry_run": {
+            "default": false,
+            "description": "只统计会释放多少空间，不删除",
+            "title": "Dry Run",
+            "type": "boolean"
+          },
+          "job_ids": {
+            "description": "要清理的课次任务编号",
+            "items": {
+              "type": "string"
+            },
+            "title": "Job Ids",
+            "type": "array"
+          },
+          "kinds": {
+            "description": "要清理的产物类型：video、audio、frames",
+            "items": {
+              "type": "string"
+            },
+            "title": "Kinds",
+            "type": "array"
+          }
+        },
+        "title": "StorageCleanupRequest",
+        "type": "object"
+      },
+      "StorageCleanupResponse": {
+        "additionalProperties": true,
+        "properties": {
+          "dry_run": {
+            "default": false,
+            "title": "Dry Run",
+            "type": "boolean"
+          },
+          "freed": {
+            "default": 0,
+            "title": "Freed",
+            "type": "integer"
+          },
+          "jobs": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/StorageCleanupJob"
+            },
+            "title": "Jobs",
+            "type": "array"
+          }
+        },
+        "title": "StorageCleanupResponse",
+        "type": "object"
+      },
+      "StorageCourse": {
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "default": "",
+            "title": "Id",
+            "type": "string"
+          },
+          "jobs": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/StorageJob"
+            },
+            "title": "Jobs",
+            "type": "array"
+          },
+          "size": {
+            "default": 0,
+            "title": "Size",
+            "type": "integer"
+          },
+          "title": {
+            "default": "",
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "title": "StorageCourse",
+        "type": "object"
+      },
+      "StorageDisk": {
+        "additionalProperties": true,
+        "properties": {
+          "free": {
+            "default": 0,
+            "title": "Free",
+            "type": "integer"
+          },
+          "total": {
+            "default": 0,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "title": "StorageDisk",
+        "type": "object"
+      },
+      "StorageJob": {
+        "additionalProperties": true,
+        "properties": {
+          "busy": {
+            "default": false,
+            "title": "Busy",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kinds": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/StorageKind"
+            },
+            "default": {},
+            "title": "Kinds",
+            "type": "object"
+          },
+          "session_date": {
+            "default": "",
+            "title": "Session Date",
+            "type": "string"
+          },
+          "size": {
+            "default": 0,
+            "title": "Size",
+            "type": "integer"
+          },
+          "status": {
+            "default": "",
+            "title": "Status",
+            "type": "string"
+          },
+          "title": {
+            "default": "",
+            "title": "Title",
+            "type": "string"
+          },
+          "until": {
+            "default": "organize",
+            "title": "Until",
+            "type": "string"
+          },
+          "week": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Week"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "StorageJob",
+        "type": "object"
+      },
+      "StorageKind": {
+        "additionalProperties": true,
+        "properties": {
+          "files": {
+            "default": 0,
+            "title": "Files",
+            "type": "integer"
+          },
+          "size": {
+            "default": 0,
+            "title": "Size",
+            "type": "integer"
+          }
+        },
+        "title": "StorageKind",
+        "type": "object"
+      },
+      "StorageOverview": {
+        "additionalProperties": true,
+        "properties": {
+          "catalog": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/StorageCatalogItem"
+            },
+            "title": "Catalog",
+            "type": "array"
+          },
+          "courses": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/StorageCourse"
+            },
+            "title": "Courses",
+            "type": "array"
+          },
+          "disk": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StorageDisk"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kinds": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/StorageKind"
+            },
+            "default": {},
+            "title": "Kinds",
+            "type": "object"
+          },
+          "total_files": {
+            "default": 0,
+            "title": "Total Files",
+            "type": "integer"
+          },
+          "total_size": {
+            "default": 0,
+            "title": "Total Size",
+            "type": "integer"
+          }
+        },
+        "title": "StorageOverview",
+        "type": "object"
+      },
       "Task": {
         "additionalProperties": true,
         "properties": {
@@ -5705,6 +6000,68 @@
         "summary": "解析来源，列出课次并保存课程",
         "tags": [
           "课程"
+        ]
+      }
+    },
+    "/api/v1/storage": {
+      "get": {
+        "operationId": "storage_overview_api_v1_storage_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageOverview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "各课次的磁盘占用",
+        "tags": [
+          "存储"
+        ]
+      }
+    },
+    "/api/v1/storage/cleanup": {
+      "post": {
+        "operationId": "storage_cleanup_api_v1_storage_cleanup_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StorageCleanupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageCleanupResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "清理所选课次的视频、截图或中间音频（保留转写与笔记）",
+        "tags": [
+          "存储"
         ]
       }
     },

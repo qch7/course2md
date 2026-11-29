@@ -64,6 +64,7 @@ from .sources import (
     resolve_source,
     stored_sessions,
 )
+from .storage import cleanup_storage, storage_overview
 from .trash import (
     delete_course,
     delete_job,
@@ -93,6 +94,7 @@ __all__ = [
     "available_agents",
     "cancel_job",
     "check_source",
+    "cleanup_storage",
     "config_payload",
     "connect_hub_link",
     "create_hub_link",
@@ -141,6 +143,7 @@ __all__ = [
     "restore_trash",
     "send_message",
     "server_mode",
+    "storage_overview",
     "stored_sessions",
     "transfer_pull",
     "transfer_push",

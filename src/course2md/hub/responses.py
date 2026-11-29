@@ -286,6 +286,65 @@ class WorkerToken(_Model):
     shared: bool = False
 
 
+class StorageKind(_Model):
+    size: int = 0
+    files: int = 0
+
+
+class StorageJob(_Model):
+    id: str
+    title: str = ""
+    session_date: str = ""
+    week: int | None = None
+    status: str = ""
+    until: str = "organize"
+    busy: bool = False
+    size: int = 0
+    kinds: dict[str, StorageKind] = {}
+
+
+class StorageCourse(_Model):
+    id: str = ""
+    title: str = ""
+    size: int = 0
+    jobs: list[StorageJob] = []
+
+
+class StorageCatalogItem(_Model):
+    kind: str
+    label: str = ""
+    cleanable: bool = False
+    impact: str = ""
+
+
+class StorageDisk(_Model):
+    total: int = 0
+    free: int = 0
+
+
+class StorageOverview(_Model):
+    total_size: int = 0
+    total_files: int = 0
+    kinds: dict[str, StorageKind] = {}
+    catalog: list[StorageCatalogItem] = []
+    courses: list[StorageCourse] = []
+    disk: StorageDisk | None = None
+
+
+class StorageCleanupJob(_Model):
+    id: str
+    title: str = ""
+    freed: int = 0
+    removed: int = 0
+    skipped: str = ""
+
+
+class StorageCleanupResponse(_Model):
+    freed: int = 0
+    dry_run: bool = False
+    jobs: list[StorageCleanupJob] = []
+
+
 class TasksResponse(_Model):
     tasks: list[Task] = []
 

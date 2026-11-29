@@ -658,6 +658,40 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/storage": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** 各课次的磁盘占用 */
+    get: operations["storage_overview_api_v1_storage_get"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/storage/cleanup": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** 清理所选课次的视频、截图或中间音频（保留转写与笔记） */
+    post: operations["storage_cleanup_api_v1_storage_cleanup_post"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/transfer/peers": {
     parameters: {
       query?: never;
@@ -2835,6 +2869,230 @@ export interface components {
        */
       username: string;
     };
+    /** StorageCatalogItem */
+    StorageCatalogItem: {
+      /**
+       * Cleanable
+       * @default false
+       */
+      cleanable: boolean;
+      /**
+       * Impact
+       * @default
+       */
+      impact: string;
+      /** Kind */
+      kind: string;
+      /**
+       * Label
+       * @default
+       */
+      label: string;
+    } & {
+      [key: string]: unknown;
+    };
+    /** StorageCleanupJob */
+    StorageCleanupJob: {
+      /**
+       * Freed
+       * @default 0
+       */
+      freed: number;
+      /** Id */
+      id: string;
+      /**
+       * Removed
+       * @default 0
+       */
+      removed: number;
+      /**
+       * Skipped
+       * @default
+       */
+      skipped: string;
+      /**
+       * Title
+       * @default
+       */
+      title: string;
+    } & {
+      [key: string]: unknown;
+    };
+    /** StorageCleanupRequest */
+    StorageCleanupRequest: {
+      /**
+       * Dry Run
+       * @description 只统计会释放多少空间，不删除
+       * @default false
+       */
+      dry_run: boolean;
+      /**
+       * Job Ids
+       * @description 要清理的课次任务编号
+       */
+      job_ids?: string[];
+      /**
+       * Kinds
+       * @description 要清理的产物类型：video、audio、frames
+       */
+      kinds?: string[];
+    } & {
+      [key: string]: unknown;
+    };
+    /** StorageCleanupResponse */
+    StorageCleanupResponse: {
+      /**
+       * Dry Run
+       * @default false
+       */
+      dry_run: boolean;
+      /**
+       * Freed
+       * @default 0
+       */
+      freed: number;
+      /**
+       * Jobs
+       * @default []
+       */
+      jobs: components["schemas"]["StorageCleanupJob"][];
+    } & {
+      [key: string]: unknown;
+    };
+    /** StorageCourse */
+    StorageCourse: {
+      /**
+       * Id
+       * @default
+       */
+      id: string;
+      /**
+       * Jobs
+       * @default []
+       */
+      jobs: components["schemas"]["StorageJob"][];
+      /**
+       * Size
+       * @default 0
+       */
+      size: number;
+      /**
+       * Title
+       * @default
+       */
+      title: string;
+    } & {
+      [key: string]: unknown;
+    };
+    /** StorageDisk */
+    StorageDisk: {
+      /**
+       * Free
+       * @default 0
+       */
+      free: number;
+      /**
+       * Total
+       * @default 0
+       */
+      total: number;
+    } & {
+      [key: string]: unknown;
+    };
+    /** StorageJob */
+    StorageJob: {
+      /**
+       * Busy
+       * @default false
+       */
+      busy: boolean;
+      /** Id */
+      id: string;
+      /**
+       * Kinds
+       * @default {}
+       */
+      kinds: {
+        [key: string]: components["schemas"]["StorageKind"];
+      };
+      /**
+       * Session Date
+       * @default
+       */
+      session_date: string;
+      /**
+       * Size
+       * @default 0
+       */
+      size: number;
+      /**
+       * Status
+       * @default
+       */
+      status: string;
+      /**
+       * Title
+       * @default
+       */
+      title: string;
+      /**
+       * Until
+       * @default organize
+       */
+      until: string;
+      /** Week */
+      week?: number | null;
+    } & {
+      [key: string]: unknown;
+    };
+    /** StorageKind */
+    StorageKind: {
+      /**
+       * Files
+       * @default 0
+       */
+      files: number;
+      /**
+       * Size
+       * @default 0
+       */
+      size: number;
+    } & {
+      [key: string]: unknown;
+    };
+    /** StorageOverview */
+    StorageOverview: {
+      /**
+       * Catalog
+       * @default []
+       */
+      catalog: components["schemas"]["StorageCatalogItem"][];
+      /**
+       * Courses
+       * @default []
+       */
+      courses: components["schemas"]["StorageCourse"][];
+      disk?: components["schemas"]["StorageDisk"] | null;
+      /**
+       * Kinds
+       * @default {}
+       */
+      kinds: {
+        [key: string]: components["schemas"]["StorageKind"];
+      };
+      /**
+       * Total Files
+       * @default 0
+       */
+      total_files: number;
+      /**
+       * Total Size
+       * @default 0
+       */
+      total_size: number;
+    } & {
+      [key: string]: unknown;
+    };
     /** Task */
     Task: {
       /** Affinity */
@@ -4882,6 +5140,59 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["ResolvedCourse"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  storage_overview_api_v1_storage_get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["StorageOverview"];
+        };
+      };
+    };
+  };
+  storage_cleanup_api_v1_storage_cleanup_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["StorageCleanupRequest"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["StorageCleanupResponse"];
         };
       };
       /** @description Validation Error */
