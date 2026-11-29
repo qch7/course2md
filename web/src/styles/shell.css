@@ -180,7 +180,9 @@
 .quiet-button.danger {
   color: var(--danger);
 }
-.folder-delete {
+.folder-delete,
+.sort-toggle,
+.item-delete {
   flex-shrink: 0;
   display: grid;
   place-items: center;
@@ -192,16 +194,54 @@
   transition: opacity 0.15s var(--ease);
 }
 .course-group-heading:hover .folder-delete,
-.folder-delete:focus-visible {
+.course-group-heading:hover .sort-toggle,
+.course-item-row:hover .item-delete,
+.folder-delete:focus-visible,
+.sort-toggle:focus-visible,
+.item-delete:focus-visible {
   opacity: 1;
 }
-.folder-delete:hover {
+.folder-delete:hover,
+.item-delete:hover {
   color: var(--danger);
   background: var(--danger-soft);
 }
+.sort-toggle:hover {
+  color: var(--ink);
+  background: var(--hover);
+}
+/* 列表标题上的排序按钮是整个列表的控件，不随悬停隐藏 */
+.sort-toggle.always {
+  width: 22px;
+  height: 20px;
+  opacity: 1;
+}
+.sidebar-heading-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.course-item-row {
+  position: relative;
+}
+.course-item-row .course-item {
+  width: 100%;
+  /* 给右侧删除按钮留位置，避免长标题压在图标下面 */
+  padding-right: 32px;
+}
+.item-delete {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  width: 24px;
+  height: 24px;
+  transform: translateY(-50%);
+}
 @media (hover: none) {
   /* 触屏没有悬停，常显 */
-  .folder-delete {
+  .folder-delete,
+  .sort-toggle,
+  .item-delete {
     opacity: 0.7;
   }
 }

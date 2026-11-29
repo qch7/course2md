@@ -11,6 +11,7 @@ import { dropJob, isBusy, store } from "@/stores/jobs";
 import { isAdmin, session } from "@/stores/session";
 import { cycleTheme, theme, themeLabels } from "@/stores/theme";
 import { showError, toast, ui } from "@/stores/ui";
+import { isSortMode, nextSortMode, SORT_LABELS, type SortMode, sortItems } from "@/utils/courseSort";
 import { agentName, jobStatus, sessionLabel } from "@/utils/format";
 
 const route = useRoute();
@@ -72,20 +73,85 @@ interface Group {
   jobs: Job[];
 }
 
+// ------------------------------------------------------------------ 排序
+// 两级各自记住选择：整个课程列表一个，每个课程内的课次各一个（默认都是最近修改在前）。
+const COURSE_SORT_KEY = "course2md.sort.courses";
+const SESSION_SORT_KEY = "course2md.sort.sessions";
+
+function loadCourseSort(): SortMode {
+  try {
+    const stored = localStorage.getItem(COURSE_SORT_KEY);
+    return isSortMode(stored) ? stored : "recent";
+  } catch {
+    return "recent";
+  }
+}
+
+function loadSessionSorts(): Record<string, SortMode> {
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem(SESSION_SORT_KEY) || "{}");
+    if (!stored || typeof stored !== "object") return {};
+    const modes: Record<string, SortMode> = {};
+    for (const [key, mode] of Object.entries(stored)) if (isSortMode(mode)) modes[key] = mode;
+    return modes;
+  } catch {
+    return {};
+  }
+}
+
+const courseSort = ref<SortMode>(loadCourseSort());
+const sessionSorts = reactive<Record<string, SortMode>>(loadSessionSorts());
+
+function sessionSort(group: Group): SortMode {
+  return sessionSorts[group.key] ?? "recent";
+}
+
+function toggleCourseSort(): void {
+  courseSort.value = nextSortMode(courseSort.value);
+  try {
+    localStorage.setItem(COURSE_SORT_KEY, courseSort.value);
+  } catch {
+    /* 隐私模式忽略 */
+  }
+}
+
+function toggleSessionSort(group: Group): void {
+  sessionSorts[group.key] = nextSortMode(sessionSort(group));
+  try {
+    localStorage.setItem(SESSION_SORT_KEY, JSON.stringify(sessionSorts));
+  } catch {
+    /* 隐私模式忽略 */
+  }
+}
+
+function sortHint(mode: SortMode): string {
+  return `当前：${SORT_LABELS[mode]}；点击切换为：${SORT_LABELS[nextSortMode(mode)]}`;
+}
+
+/** 课程的“最近修改”：课程记录更新时间与其下最新课次开始时间取较晚者（旧任务没有课程记录）。 */
+function groupModified(group: Group): number {
+  return Math.max(group.course.updated_at ?? 0, ...group.jobs.map((job) => job.started_at ?? 0));
+}
+
 const groups = computed<Group[]>(() => {
   const map = new Map<string, Group>();
-  [...store.courses.values()]
-    .sort((a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0))
-    .forEach((course) => map.set(course.id, { key: course.id, course, jobs: [] }));
-  [...store.jobs.values()]
-    .sort((a, b) => (b.started_at ?? 0) - (a.started_at ?? 0))
-    .forEach((job) => {
-      const key = job.course_id || `legacy:${job.course || "未分类"}`;
-      if (!map.has(key)) map.set(key, { key, course: { id: key, title: job.course || "未分类" }, jobs: [] });
-      map.get(key)!.jobs.push(job);
-    });
+  [...store.courses.values()].forEach((course) => map.set(course.id, { key: course.id, course, jobs: [] }));
+  [...store.jobs.values()].forEach((job) => {
+    const key = job.course_id || `legacy:${job.course || "未分类"}`;
+    if (!map.has(key)) map.set(key, { key, course: { id: key, title: job.course || "未分类" }, jobs: [] });
+    map.get(key)!.jobs.push(job);
+  });
+  map.forEach((group) => {
+    group.jobs = sortItems(group.jobs, sessionSort(group), sessionLabel, (job) => job.started_at ?? 0);
+  });
+  const ordered = sortItems(
+    [...map.values()],
+    courseSort.value,
+    (group) => group.course.title,
+    groupModified,
+  );
   const filter = search.value.trim().toLowerCase();
-  return [...map.values()].filter((group) => {
+  return ordered.filter((group) => {
     if (!filter) return true;
     const text = [
       group.course.title,
@@ -157,6 +223,32 @@ async function removeGroup(group: Group): Promise<void> {
     showError(error);
   }
 }
+
+/** 只删除一个课次（进回收站，课程本身保留）；正在查看它时回到所属课程页。 */
+async function removeJob(group: Group, job: Job): Promise<void> {
+  const confirmed = await confirmation.value?.open({
+    title: "删除课次",
+    message: `确定删除「${sessionLabel(job) || job.title}」？`,
+    detail: isBusy(job)
+      ? "这个课次正在整理，删除会先取消它。课次会移入回收站，30 天内可以恢复。"
+      : "课次会移入回收站，30 天内可以恢复，之后才会永久删除。",
+    confirmText: "移入回收站",
+  });
+  if (!confirmed) return;
+  try {
+    await unwrap(client.DELETE("/api/v1/jobs/{job_id}", { params: { path: { job_id: job.id } } }));
+    const viewing = selectedJob.value === job.id;
+    dropJob(job.id);
+    if (viewing) {
+      if (store.courses.has(group.key))
+        await router.replace({ name: "course", params: { courseId: group.key } });
+      else await router.replace("/");
+    }
+    toast("已移入回收站，30 天内可以恢复");
+  } catch (error) {
+    showError(error);
+  }
+}
 </script>
 
 <template>
@@ -176,7 +268,20 @@ async function removeGroup(group: Group): Promise<void> {
       <input v-model="search" placeholder="搜索课程" autocomplete="off" />
     </label>
     <div class="sidebar-heading">
-      我的课程 <span>{{ groups.length || "" }}</span>
+      我的课程
+      <span class="sidebar-heading-tools">
+        <button
+          v-if="groups.length > 1"
+          type="button"
+          class="sort-toggle always"
+          :aria-label="sortHint(courseSort)"
+          :title="sortHint(courseSort)"
+          @click="toggleCourseSort"
+        >
+          <AppIcon :name="`sort-${courseSort}`" :size="14" />
+        </button>
+        <span>{{ groups.length || "" }}</span>
+      </span>
     </div>
     <nav class="course-list" aria-label="课程列表">
       <section v-for="group in groups" :key="group.key" class="course-group">
@@ -206,6 +311,16 @@ async function removeGroup(group: Group): Promise<void> {
             <span class="folder-count">{{ group.course.sessions?.length || group.jobs.length }}</span>
           </button>
           <button
+            v-if="group.jobs.length > 1"
+            type="button"
+            class="sort-toggle"
+            :aria-label="`${group.course.title}：${sortHint(sessionSort(group))}`"
+            :title="sortHint(sessionSort(group))"
+            @click="toggleSessionSort(group)"
+          >
+            <AppIcon :name="`sort-${sessionSort(group)}`" :size="14" />
+          </button>
+          <button
             type="button"
             class="folder-delete"
             :aria-label="`删除课程${group.course.title}`"
@@ -221,28 +336,37 @@ async function removeGroup(group: Group): Promise<void> {
           :inert="!expanded(group)"
         >
           <div class="course-sessions">
-            <button
-              v-for="job in group.jobs"
-              :key="job.id"
-              class="course-item"
-              :class="{
-                selected: selectedJob === job.id,
-                busy: isBusy(job),
-                failed: job.status === 'failed',
-              }"
-              :aria-current="selectedJob === job.id ? 'page' : 'false'"
-              :title="job.title"
-              @click="go({ name: 'job', params: { jobId: job.id } })"
-            >
-              <span class="name">
-                <span class="name-text">{{ sessionLabel(job) }}</span>
-                <b v-if="job.week" class="week-badge">第 {{ job.week }} 周</b>
-              </span>
-              <span class="info">
-                <i class="status-dot"></i>{{ agentName(job.agent) }} ·
-                {{ jobStatus(job) }}
-              </span>
-            </button>
+            <div v-for="job in group.jobs" :key="job.id" class="course-item-row">
+              <button
+                class="course-item"
+                :class="{
+                  selected: selectedJob === job.id,
+                  busy: isBusy(job),
+                  failed: job.status === 'failed',
+                }"
+                :aria-current="selectedJob === job.id ? 'page' : 'false'"
+                :title="job.title"
+                @click="go({ name: 'job', params: { jobId: job.id } })"
+              >
+                <span class="name">
+                  <span class="name-text">{{ sessionLabel(job) }}</span>
+                  <b v-if="job.week" class="week-badge">第 {{ job.week }} 周</b>
+                </span>
+                <span class="info">
+                  <i class="status-dot"></i>{{ agentName(job.agent) }} ·
+                  {{ jobStatus(job) }}
+                </span>
+              </button>
+              <button
+                type="button"
+                class="item-delete"
+                :aria-label="`删除课次${sessionLabel(job) || job.title}`"
+                title="移入回收站"
+                @click="removeJob(group, job)"
+              >
+                <AppIcon name="trash" :size="14" />
+              </button>
+            </div>
           </div>
         </div>
       </section>
