@@ -225,8 +225,8 @@ def events(task_id: str, body: dict[str, Any], request: Request, worker=Depends(
     return {"ok": True}
 
 
-@router.get("/tasks/{task_id}/files", summary="下载任务目录中的输入文件", response_class=FileResponse)
-def task_file(task_id: str, rel: str, request: Request, worker=Depends(current_worker)) -> Response:
+def _task_file(request: Request, worker: dict[str, Any], task_id: str, rel: str) -> Path:
+    """该节点正在执行的任务目录里的一个文件；路径跳出任务目录时 400，不存在时 404。"""
     _owned_task(request, worker, task_id)
     root = _job_root(request, task_id)
     try:
@@ -235,6 +235,20 @@ def task_file(task_id: str, rel: str, request: Request, worker=Depends(current_w
         raise HTTPException(status_code=400, detail=str(exc)) from None
     if not target.is_relative_to(root.resolve()) or not target.is_file():
         raise HTTPException(status_code=404, detail="文件不存在")
+    return target
+
+
+@router.head("/tasks/{task_id}/files", summary="查询任务目录中文件的内容摘要，不传输内容")
+def task_file_digest(task_id: str, rel: str, request: Request, worker=Depends(current_worker)) -> Response:
+    # 节点上传大文件前先问一句：Hub 已有同一份内容（例如节点缓存着的视频）就不必再传几百 MB。
+    # 用 GET + If-None-Match 不行：内容不同时会把整个文件发回来
+    digest = cached_digest(_task_file(request, worker, task_id, rel))
+    return Response(status_code=200, headers={"ETag": f'"{digest}"', "X-Content-SHA256": digest})
+
+
+@router.get("/tasks/{task_id}/files", summary="下载任务目录中的输入文件", response_class=FileResponse)
+def task_file(task_id: str, rel: str, request: Request, worker=Depends(current_worker)) -> Response:
+    target = _task_file(request, worker, task_id, rel)
     digest = cached_digest(target)
     headers = {"ETag": f'"{digest}"', "X-Content-SHA256": digest}
     if request.headers.get("if-none-match") == headers["ETag"]:

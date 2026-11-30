@@ -127,6 +127,8 @@ def test_every_stage_declares_its_scheduling_contract():
     assert [name for name, stage in STAGE_TYPES.items() if stage.anchors_node] == []
     assert [name for name, stage in STAGE_TYPES.items() if stage.pinned_to_anchor] == []
     assert [name for name, stage in STAGE_TYPES.items() if stage.hub_only] == ["output", "cleanup"]
+    # 只有下载阶段会把节点上缓存的视频补传给 Hub，其它阶段输出里引用视频不触发上传
+    assert [name for name, stage in STAGE_TYPES.items() if stage.produces_media] == ["download"]
 
 
 def test_pipeline_stages_describe_their_output():

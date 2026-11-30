@@ -22,6 +22,7 @@ import requests
 
 from ..config import default_worker_cache_days
 from ..core.queue import NODE_PROTOCOL, ClaimedTask, LeaseLost
+from ..stages.registry import STAGE_TYPES
 from ..storage import file_digest
 from ..util.job_refs import LOCAL_ONLY_DIRS, SCHEME, from_job_refs, job_refs, resolve_relative, to_job_refs
 from .runner import WorkerRunner
@@ -232,6 +233,26 @@ class HttpTransport:
                 continue
             return expected, resumed
 
+    def remote_digest(self, task_id: str, relative: str) -> str | None:
+        """Hub 任务目录里这个文件的内容摘要；Hub 没有这个文件或查不到时返回 None。
+
+        只用来省掉重复上传：旧 Hub 没有这个接口（405）、Hub 出错或网络中断都返回 None，
+        调用方照常上传，不让阶段因为一次可有可无的查询而失败。令牌失效与租约丢失照常抛出。
+        """
+        try:
+            response = self.session.head(
+                self._url(f"tasks/{task_id}/files"), params={"rel": relative}, timeout=self.timeout
+            )
+        except requests.RequestException:
+            return None
+        if response.status_code == 401:
+            raise AuthError("节点令牌无效或已停用，请在 Hub 的计算服务页重新生成")
+        if response.status_code == 409:
+            raise LeaseLost("任务不属于该节点或租约已失效")  # HEAD 没有响应体，读不到 Hub 的说明
+        if response.status_code != 200:
+            return None
+        return response.headers.get("X-Content-SHA256") or None
+
     def upload(self, path: Path, digest: str, progress: UploadProgress | None = None) -> None:
         """上传一个文件。超过 UPLOAD_CHUNK_BYTES 的文件分块上传，其余一次传完。
 
@@ -392,9 +413,11 @@ class RemoteWorker(WorkerRunner):
         root = self.job_dir(task)
         original = self.http.complete
         self._active_job_id = task.job_id
+        declared = STAGE_TYPES.get(task.stage)
+        backfill = declared is not None and declared.produces_media
 
         def complete(task_id: str, worker_id: str, output: Any, warnings=None, model: str = "") -> str:
-            return self._complete_with_retry(original, task_id, root, worker_id, output, warnings, model)
+            return self._complete_with_retry(original, task_id, root, worker_id, output, warnings, model, backfill)
 
         self.transport.complete = complete  # type: ignore[method-assign]
         try:
@@ -409,7 +432,15 @@ class RemoteWorker(WorkerRunner):
             self._active_job_id = None
 
     def _complete_with_retry(
-        self, complete: Callable[..., str], task_id: str, root: Path, worker_id: str, output: Any, warnings, model: str
+        self,
+        complete: Callable[..., str],
+        task_id: str,
+        root: Path,
+        worker_id: str,
+        output: Any,
+        warnings,
+        model: str,
+        backfill: bool = False,
     ) -> str:
         """上传本阶段的文件并提交；Hub 说文件尚未上传时重新上传再提交一次。
 
@@ -432,15 +463,14 @@ class RemoteWorker(WorkerRunner):
                 pass
 
         referenced = set(job_refs(refs))
-        files = self.upload_outputs(task_id, root, report, referenced)
+        files = self.upload_outputs(task_id, root, report, referenced, backfill)
         try:
             return complete(task_id, worker_id, refs, warnings, model, files=files)
         except HubError as exc:
             if "尚未上传" not in str(exc):
                 raise
-            return complete(
-                task_id, worker_id, refs, warnings, model, files=self.upload_outputs(task_id, root, report, referenced)
-            )
+            files = self.upload_outputs(task_id, root, report, referenced, backfill)
+            return complete(task_id, worker_id, refs, warnings, model, files=files)
 
     @staticmethod
     def _cleanup_temp(root: Path, keep: tuple[str, ...] = ()) -> None:
@@ -524,25 +554,38 @@ class RemoteWorker(WorkerRunner):
         root: Path,
         report: Callable[[str, int, int], None] | None = None,
         referenced: Collection[str] = (),
+        backfill: bool = False,
     ) -> dict[str, str]:
         """上传本阶段新产生或修改的文件（不含 audio），返回 相对路径 → 摘要。
 
-        阶段开始时就在目录里、而且没变的文件不传。例外：阶段输出引用了、但不是从 Hub 取回的文件
-        （例如重新运行下载阶段时已缓存在节点上的视频）仍要上传，否则 Hub 永远收不到它。
+        阶段开始时就在目录里、而且没变的文件不传。例外（仅 ``backfill``，即产生视频的下载阶段）：
+        输出引用了、但不是从 Hub 取回的文件（重新运行下载阶段时已缓存在节点上的视频）仍要补传，
+        否则 Hub 永远收不到它。其它阶段的输出里也带着视频路径（转写结果引用视频），但它们不产生视频，
+        不补传：Hub 上的视频若被「整理后删除视频」清理过，重跑校对不该把它又传回去。
+        大文件上传前先问 Hub 是否已有同一份内容，有就跳过。
         report(文件名, 已上传字节, 总字节) 只在分块上传的大文件上被调用。
         """
         before = self._before.get(task_id, {})
         fetched = self._fetched.get(task_id, set())
         files: dict[str, str] = {}
         for relative, fingerprint in self._files(root).items():
-            if before.get(relative) == fingerprint and not (relative in referenced and relative not in fetched):
+            unchanged = before.get(relative) == fingerprint
+            if unchanged and not (backfill and relative in referenced and relative not in fetched):
+                continue
+            path = root / relative
+            digest = file_digest(path)
+            if self._hub_has(task_id, relative, path, digest):
                 continue
             name = Path(relative).name
             progress = (lambda done, total, name=name: report(name, done, total)) if report is not None else None
-            digest = file_digest(root / relative)
-            self.http.upload(root / relative, digest, progress)
+            self.http.upload(path, digest, progress)
             files[relative] = digest
         return files
+
+    def _hub_has(self, task_id: str, relative: str, path: Path, digest: str) -> bool:
+        """Hub 任务目录里是否已有同一份内容。只问大文件：几百张关键帧逐个多一次请求反而更慢，
+        小文件靠对象库按摘要去重已经足够。"""
+        return path.stat().st_size > SMALL_FILE_BYTES and self.http.remote_digest(task_id, relative) == digest
 
 
 __all__ = [

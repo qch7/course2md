@@ -45,6 +45,7 @@ class DownloadStage(BaseStage[None, list[MediaFile]]):
     label: ClassVar[str] = "下载"
     # out_dir 决定视频落在哪个任务目录；asr 等转写选项不影响下载结果。
     cache_options: ClassVar[tuple[str, ...] | None] = ("source", "session_id", "views", "out_dir")
+    produces_media: ClassVar[bool] = True
 
     @classmethod
     def requires(cls, options: JobOptions, inputs: None = None) -> list[str]:

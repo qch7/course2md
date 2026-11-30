@@ -1117,7 +1117,8 @@ export interface paths {
     post?: never;
     delete?: never;
     options?: never;
-    head?: never;
+    /** 查询任务目录中文件的内容摘要，不传输内容 */
+    head: operations["task_file_digest_api_v1_worker_tasks__task_id__files_head"];
     patch?: never;
     trace?: never;
   };
@@ -6310,6 +6311,41 @@ export interface operations {
           [name: string]: unknown;
         };
         content?: never;
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  task_file_digest_api_v1_worker_tasks__task_id__files_head: {
+    parameters: {
+      query: {
+        rel: string;
+      };
+      header?: {
+        authorization?: string;
+      };
+      path: {
+        task_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": unknown;
+        };
       };
       /** @description Validation Error */
       422: {

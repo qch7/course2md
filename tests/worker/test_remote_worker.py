@@ -9,6 +9,7 @@ import pytest
 import requests
 
 from course2md.asr.formats import Segment
+from course2md.core.queue import LeaseLost
 from course2md.frames.sampling import Frame
 from course2md.hub.app import create_app
 from course2md.jobs import manager as server
@@ -494,28 +495,158 @@ def test_stages_that_do_not_read_the_video_are_not_given_it_as_an_input(deployme
     assert all("frames/a.jpg" in files for files in wanted.values())
 
 
-def test_a_cached_video_is_not_uploaded_again_by_later_stages(tmp_path, monkeypatch):
+def _node_with_cached_video(tmp_path, monkeypatch):
     from unittest.mock import Mock
 
     from course2md.worker import client as worker_client
 
     monkeypatch.setattr(worker_client, "SMALL_FILE_BYTES", 4)  # 测试里的"视频"只有几个字节，按大文件处理
     node = RemoteWorker(Mock(), set(), tmp_path)
+    node.http.remote_digest.return_value = None  # 默认 Hub 上没有这个文件
     (tmp_path / "media").mkdir()
     (tmp_path / "media" / "lecture.mp4").write_bytes(b"cached-video")
     (tmp_path / "notes").mkdir()
     node._before["t"] = node._files(tmp_path)
     node._fetched["t"] = set()
+    return node
+
+
+def test_a_cached_video_is_not_uploaded_again_by_later_stages(tmp_path, monkeypatch):
+    node = _node_with_cached_video(tmp_path, monkeypatch)
     (tmp_path / "notes" / "a.md").write_text("new note", encoding="utf-8")  # 本阶段新产生的
+    video = {"media/lecture.mp4"}
 
-    uploaded = node.upload_outputs("t", tmp_path)
-    assert list(uploaded) == ["notes/a.md"]  # 缓存着的视频没变，不再上传
+    assert list(node.upload_outputs("t", tmp_path)) == ["notes/a.md"]  # 缓存着的视频没变，不再上传
+    # 校对、整理的输出里带着视频路径，但它们不产生视频：不补传，也不必去问 Hub
+    assert list(node.upload_outputs("t", tmp_path, referenced=video)) == ["notes/a.md"]
+    assert all(call.args[1] != "media/lecture.mp4" for call in node.http.remote_digest.call_args_list)
 
-    # 重新运行下载阶段：输出引用了这份缓存的视频，而它不是从 Hub 取回的，必须上传，Hub 才会有它
-    assert "media/lecture.mp4" in node.upload_outputs("t", tmp_path, referenced={"media/lecture.mp4"})
+
+def test_the_download_stage_backfills_a_cached_video_only_when_the_hub_lacks_it(tmp_path, monkeypatch):
+    node = _node_with_cached_video(tmp_path, monkeypatch)
+    video = {"media/lecture.mp4"}
+
+    # 重新运行下载阶段：输出引用了这份缓存的视频，它不是从 Hub 取回的，Hub 上也没有，必须上传
+    assert "media/lecture.mp4" in node.upload_outputs("t", tmp_path, referenced=video, backfill=True)
+    # Hub 上已经有同一份内容：不必再传几百 MB
+    node.http.remote_digest.return_value = file_digest(tmp_path / "media" / "lecture.mp4")
+    assert "media/lecture.mp4" not in node.upload_outputs("t", tmp_path, referenced=video, backfill=True)
+    # Hub 上的是另一份内容（例如来源换过视频）：要传
+    node.http.remote_digest.return_value = "0" * 64
+    assert "media/lecture.mp4" in node.upload_outputs("t", tmp_path, referenced=video, backfill=True)
     # 如果它是这个任务从 Hub 取回的输入，就不用传回去
-    node._fetched["t"] = {"media/lecture.mp4"}
-    assert "media/lecture.mp4" not in node.upload_outputs("t", tmp_path, referenced={"media/lecture.mp4"})
+    node._fetched["t"] = video
+    assert "media/lecture.mp4" not in node.upload_outputs("t", tmp_path, referenced=video, backfill=True)
+
+
+def test_a_changed_large_file_is_skipped_when_the_hub_already_has_the_same_content(tmp_path, monkeypatch):
+    node = _node_with_cached_video(tmp_path, monkeypatch)
+    big = tmp_path / "media" / "lecture.mp4"
+    big.write_bytes(b"re-downloaded")  # 本阶段重新写出的大文件
+    node.http.remote_digest.return_value = file_digest(big)
+    assert node.upload_outputs("t", tmp_path) == {}
+    node.http.upload.assert_not_called()
+
+    # 小文件不逐个去问 Hub：几百张关键帧每张多一次请求反而更慢，按摘要的对象去重已经足够
+    (tmp_path / "notes" / "a.md").write_text("x", encoding="utf-8")
+    node.http.remote_digest.reset_mock()
+    assert list(node.upload_outputs("t", tmp_path)) == ["notes/a.md"]
+    assert [call.args[1] for call in node.http.remote_digest.call_args_list] == ["media/lecture.mp4"]
+
+
+def test_later_stages_do_not_upload_the_video_again(deployment, monkeypatch):
+    """转写结果里带着视频路径：校对、整理在缓存着视频的节点上运行时，不能把几百 MB 的视频再传一遍。"""
+    from importlib import import_module
+
+    # refine 包把同名函数导出为 refine.proofread，要 patch 的是模块里的定义
+    proofread_mod = import_module("course2md.refine.proofread")
+    monkeypatch.setattr(
+        proofread_mod, "proofread", lambda segments, *args, **kwargs: proofread_mod.ProofreadResult(list(segments), 0)
+    )
+    uploads: list[str] = []
+    real_upload = HttpTransport.upload
+
+    def record(self, path, digest, progress=None):
+        uploads.append(path.name)
+        return real_upload(self, path, digest, progress)
+
+    monkeypatch.setattr(HttpTransport, "upload", record)
+    job = _run_job(deployment, proofread=True, delete_video=False, delete_node_video=False)
+    stages = [task["stage"] for task in deployment.manager.queue.tasks_for_job(job["id"])]
+    assert "proofread" in stages and "organize" in stages
+    assert uploads.count("lecture.mp4") == 1  # 只有下载阶段上传过
+
+
+def test_rerunning_the_download_does_not_upload_a_video_the_hub_already_has(deployment, monkeypatch):
+    """重新运行下载阶段：节点上缓存着视频要补传，但先问 Hub，已有同一份内容就不传。"""
+    from course2md.worker import client as worker_client
+
+    job = _run_job(deployment, delete_video=False, delete_node_video=False)
+    monkeypatch.setattr(worker_client, "SMALL_FILE_BYTES", 4)  # 测试里的"视频"只有几个字节，按大文件处理
+    uploads: list[str] = []
+    real_upload = HttpTransport.upload
+    monkeypatch.setattr(
+        HttpTransport,
+        "upload",
+        lambda self, path, digest, progress=None: (
+            uploads.append(path.name),
+            real_upload(self, path, digest, progress),
+        )[1],
+    )
+    asked: list[str] = []
+    real_query = HttpTransport.remote_digest
+    monkeypatch.setattr(
+        HttpTransport,
+        "remote_digest",
+        lambda self, task_id, relative: (asked.append(relative), real_query(self, task_id, relative))[1],
+    )
+    rerun = requests.post(
+        f"{deployment.base}/api/v1/jobs/{job['id']}/rerun", timeout=10, json={"from_stage": "download"}
+    )
+    assert rerun.status_code == 200, rerun.text
+    done = _wait(deployment.base, job["id"])
+    assert done["status"] == "done", done["error"]
+    downloads = [task for task in deployment.manager.queue.tasks_for_job(job["id"]) if task["stage"] == "download"]
+    assert len(downloads) == 2  # 下载阶段确实在节点上又执行了一次
+    assert "media/lecture.mp4" in asked  # 是问过 Hub 之后才跳过的，不是根本没打算传
+    assert "lecture.mp4" not in uploads
+    assert _hub_video(deployment).read_bytes() == b"video"
+
+
+def test_the_hub_reports_the_digest_of_a_task_file_without_sending_it(deployment):
+    queue = deployment.manager.queue
+    root = deployment.hub_dir / "digest-job"
+    (root / "media").mkdir(parents=True)
+    (root / "media" / "lecture.mp4").write_bytes(b"video")
+    queue.enqueue("digest-job", "proofread", {"options": {"out_dir": str(root)}, "inputs": None}, requires=["manual"])
+    transport = deployment.node.http
+    task = transport.claim(deployment.worker_id, {"manual"})
+    assert task is not None
+
+    assert transport.remote_digest(task.id, "media/lecture.mp4") == file_digest(root / "media" / "lecture.mp4")
+    assert transport.remote_digest(task.id, "media/missing.mp4") is None
+    url = f"{deployment.base}/api/v1/worker/tasks/{task.id}/files"
+    auth = {"Authorization": f"Bearer {deployment.token}"}
+    found = requests.head(url, params={"rel": "media/lecture.mp4"}, headers=auth, timeout=5)
+    assert found.status_code == 200 and not found.content
+    assert requests.head(url, params={"rel": "../escape"}, headers=auth, timeout=5).status_code == 400
+    assert requests.head(url, params={"rel": "media/lecture.mp4"}, timeout=5).status_code == 401
+
+    queue.fail(task.id, deployment.worker_id, "finished")  # 租约结束后不能再查
+    with pytest.raises(LeaseLost):
+        transport.remote_digest(task.id, "media/lecture.mp4")
+
+
+def test_an_old_hub_without_the_digest_query_falls_back_to_uploading(tmp_path):
+    """旧 Hub 没有 HEAD 接口（405）或查询出错时返回 None，调用方照常上传，不让阶段因此失败。"""
+    from unittest.mock import MagicMock
+
+    transport = HttpTransport("http://hub.invalid", "c2m_x", session=MagicMock())
+    for status in (404, 405, 500):
+        transport.session.head.return_value = SimpleNamespace(status_code=status, headers={})
+        assert transport.remote_digest("t", "media/a.mp4") is None
+    transport.session.head.side_effect = requests.ConnectionError("断开")
+    assert transport.remote_digest("t", "media/a.mp4") is None
 
 
 def test_node_cleanup_removes_only_the_media_directory(tmp_path):
