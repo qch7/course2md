@@ -120,6 +120,21 @@
         "title": "BundleImportResponse",
         "type": "object"
       },
+      "BundlePartsBody": {
+        "properties": {
+          "parts": {
+            "maximum": 512.0,
+            "minimum": 1.0,
+            "title": "Parts",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "parts"
+        ],
+        "title": "BundlePartsBody",
+        "type": "object"
+      },
       "ChatMessage": {
         "additionalProperties": true,
         "properties": {
@@ -4501,6 +4516,201 @@
           }
         },
         "summary": "导入课程产物包（.c2m.zip，流式上传，最大 512 MB）",
+        "tags": [
+          "互传"
+        ]
+      }
+    },
+    "/api/v1/bundles/{digest}/assemble": {
+      "post": {
+        "operationId": "assemble_bundle_api_v1_bundles__digest__assemble_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "digest",
+            "required": true,
+            "schema": {
+              "title": "Digest",
+              "type": "string"
+            }
+          },
+          {
+            "description": "冲突处理：skip（跳过）、overwrite（覆盖）、copy（另存副本）",
+            "in": "query",
+            "name": "conflict",
+            "required": false,
+            "schema": {
+              "default": "skip",
+              "description": "冲突处理：skip（跳过）、overwrite（覆盖）、copy（另存副本）",
+              "title": "Conflict",
+              "type": "string"
+            }
+          },
+          {
+            "description": "本地模式可选输出根目录",
+            "in": "query",
+            "name": "out_dir",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "本地模式可选输出根目录",
+              "title": "Out Dir"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BundlePartsBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BundleImportResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "拼接已上传的分块并导入课程产物包",
+        "tags": [
+          "互传"
+        ]
+      }
+    },
+    "/api/v1/bundles/{digest}/parts": {
+      "get": {
+        "operationId": "bundle_parts_api_v1_bundles__digest__parts_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "digest",
+            "required": true,
+            "schema": {
+              "title": "Digest",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Bundle Parts Api V1 Bundles  Digest  Parts Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "已收到的分块，用于断点续传",
+        "tags": [
+          "互传"
+        ]
+      }
+    },
+    "/api/v1/bundles/{digest}/parts/{index}": {
+      "put": {
+        "operationId": "upload_bundle_part_api_v1_bundles__digest__parts__index__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "digest",
+            "required": true,
+            "schema": {
+              "title": "Digest",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "index",
+            "required": true,
+            "schema": {
+              "title": "Index",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-content-sha256",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Content-Sha256"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Upload Bundle Part Api V1 Bundles  Digest  Parts  Index  Put",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "上传一个分块（可带 X-Content-SHA256 校验）",
         "tags": [
           "互传"
         ]

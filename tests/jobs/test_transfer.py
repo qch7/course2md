@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import stat
 import threading
 import time
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -23,7 +25,7 @@ from course2md.core.crypto import FieldCipher
 from course2md.export import anki_text
 from course2md.hub import service
 from course2md.hub.app import create_app
-from course2md.hub.transfer import TransferError, TransferPeerStore, validate_remote_hub_url
+from course2md.hub.transfer import RemoteHubClient, TransferError, TransferPeerStore, validate_remote_hub_url
 from course2md.jobs.bundle import BUNDLE_FORMAT, BUNDLE_VERSION, export_bundle, import_bundle
 from course2md.jobs.job import Job, collect_files
 from course2md.jobs.manager import JobManager
@@ -665,3 +667,135 @@ def test_server_mode_transfer_user_isolation(tmp_path: Path, monkeypatch: pytest
         assert imported_job.out_dir.resolve().is_relative_to((root / "users" / alice.id).resolve())
     finally:
         mgr.close()
+
+
+# ---------------------------------------------------------------- 产物包分块推送
+CHUNK = 8 * 1024
+PROXY_LIMIT = 2 * CHUNK  # 模拟 Cloudflare 一类代理：超过这个大小的请求体直接拒绝
+
+
+class _BodyLimitProxy:
+    """放在 Hub 前面的"代理"：拒绝过大的请求体，并记录到达的请求；block_parts 模拟没有分块接口的旧 Hub。"""
+
+    def __init__(self, app, log: list[tuple[str, str]], limit: int | None = PROXY_LIMIT, block_parts: bool = False):
+        self.app, self.log, self.limit, self.block_parts = app, log, limit, block_parts
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            self.log.append((scope["method"], scope["path"]))
+            headers = {key.decode().lower(): value.decode() for key, value in scope["headers"]}
+            too_big = self.limit is not None and int(headers.get("content-length") or 0) > self.limit
+            hidden = self.block_parts and "/parts" in scope["path"]
+            if too_big or hidden:
+                status, body = (413, b"too large") if too_big else (404, b'{"detail":"Not Found"}')
+                await send(
+                    {
+                        "type": "http.response.start",
+                        "status": status,
+                        "headers": [(b"content-length", str(len(body)).encode())],
+                    }
+                )
+                await send({"type": "http.response.body", "body": body})
+                return
+        await self.app(scope, receive, send)
+
+
+@pytest.fixture
+def push_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Hub A 里有一个带大体积配图的课次，导出为一个明显超过分块阈值的产物包；Hub B 是接收方。"""
+    monkeypatch.setattr("course2md.hub.transfer._BUNDLE_CHUNK_BYTES", CHUNK)
+    monkeypatch.setattr("course2md.hub.transfer.time.sleep", lambda _seconds: None)
+    root_a, root_b = tmp_path / "hub-a", tmp_path / "hub-b"
+    monkeypatch.setenv("COURSE2MD_OUT_DIR", str(root_b))
+    mgr_a = JobManager(root_a / ".course2md" / "workspace.sqlite3", builtin_worker=False)
+    mgr_b = JobManager(root_b / ".course2md" / "workspace.sqlite3", builtin_worker=False)
+    try:
+        course, job = _seed_completed_job(mgr_a, root_a)
+        (job.out_dir / "frames" / "f001.jpg").write_bytes(os.urandom(5 * CHUNK))  # 不可压缩，保证包够大
+        bundle = tmp_path / "push.c2m.zip"
+        export_bundle(mgr_a, [job], bundle, course=course)
+        size = bundle.stat().st_size
+        assert size > 4 * CHUNK
+        yield SimpleNamespace(
+            app=create_app(mgr_b, bind_host="127.0.0.1", web_dist=tmp_path / "no-web"),
+            mgr_b=mgr_b,
+            bundle=bundle,
+            size=size,
+            parts=-(-size // CHUNK),
+        )
+    finally:
+        mgr_a.close()
+        mgr_b.close()
+
+
+def _push(env, log, *, limit: int | None = PROXY_LIMIT, block_parts: bool = False) -> dict[str, Any]:
+    live = _LiveHub(_BodyLimitProxy(env.app, log, limit, block_parts), _free_port())
+    with live as hub, RemoteHubClient(hub.url) as remote:
+        return remote.push_bundle(env.bundle)
+
+
+def test_a_bundle_over_the_proxy_limit_is_pushed_in_parts(push_env) -> None:
+    log: list[tuple[str, str]] = []
+    result = _push(push_env, log)
+
+    assert len(result["imported"]) == 1
+    puts = [path for method, path in log if method == "PUT"]
+    assert len(puts) == push_env.parts and all("/api/v1/bundles/" in path and "/parts/" in path for path in puts)
+    assert ("POST", "/api/v1/bundles/import") not in log  # 没有一次性整包上传
+    digest = puts[0].split("/")[4]
+    store = push_env.mgr_b.queue.store
+    assert not store.exists(digest) and not store.part_dir(digest).exists()  # 导入后不在对象库里多占一份
+    assert push_env.mgr_b.get(result["imported"][0]["id"]) is not None
+
+
+def test_an_interrupted_bundle_push_resumes_with_only_the_missing_parts(push_env, monkeypatch) -> None:
+    real = RemoteHubClient._put_bundle_part
+
+    def flaky(self, digest, index, data):
+        if index == 2:
+            raise ConnectionError("连接被重置")
+        return real(self, digest, index, data)
+
+    monkeypatch.setattr(RemoteHubClient, "_put_bundle_part", flaky)
+    with pytest.raises(ConnectionError):
+        _push(push_env, [])
+
+    monkeypatch.setattr(RemoteHubClient, "_put_bundle_part", real)
+    log: list[tuple[str, str]] = []
+    result = _push(push_env, log)
+    uploaded = [path.rsplit("/", 1)[1] for method, path in log if method == "PUT"]
+    assert uploaded == [str(index) for index in range(2, push_env.parts)]  # 前两块已收到，没有重传
+    assert len(result["imported"]) == 1
+
+
+def test_parts_the_peer_lost_before_assembly_are_sent_again(push_env) -> None:
+    store = push_env.mgr_b.queue.store
+    real = store.assemble
+    state = {"dropped": False}
+
+    def assemble(digest, count):
+        if not state["dropped"]:  # 第一次拼接前丢一块（例如被清理）
+            state["dropped"] = True
+            (store.part_dir(digest) / "1").unlink()
+        return real(digest, count)
+
+    store.assemble = assemble
+    result = _push(push_env, [])
+    assert state["dropped"] and len(result["imported"]) == 1
+
+
+def test_a_peer_without_part_endpoints_gets_the_single_request_push(push_env) -> None:
+    """旧版本 Hub 没有分块接口：退回整包一次性 POST。"""
+    log: list[tuple[str, str]] = []
+    result = _push(push_env, log, limit=None, block_parts=True)
+    assert ("POST", "/api/v1/bundles/import") in log
+    assert not any(method == "PUT" for method, _path in log)
+    assert len(result["imported"]) == 1
+
+
+def test_a_small_bundle_is_still_pushed_in_one_request(push_env, monkeypatch) -> None:
+    monkeypatch.setattr("course2md.hub.transfer._BUNDLE_CHUNK_BYTES", 10 * push_env.size)
+    log: list[tuple[str, str]] = []
+    result = _push(push_env, log, limit=None)
+    assert [entry for entry in log if entry[0] != "GET"] == [("POST", "/api/v1/bundles/import")]
+    assert len(result["imported"]) == 1

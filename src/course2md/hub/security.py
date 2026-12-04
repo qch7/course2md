@@ -93,7 +93,9 @@ class LocalOriginGuard:
             return
         if scope["method"] in WRITE_METHODS:
             plugin_upload = scope["path"] == PLUGIN_UPLOAD_PATH and scope["method"] == "POST"
-            bundle_upload = scope["path"] == BUNDLE_UPLOAD_PATH and scope["method"] == "POST"
+            bundle_upload = (scope["path"] == BUNDLE_UPLOAD_PATH and scope["method"] == "POST") or (
+                scope["method"] == "PUT" and scope["path"].startswith("/api/v1/bundles/") and "/parts/" in scope["path"]
+            )
             if not allowed_write(headers, scope["method"], plugin_upload, bundle_upload):
                 await _reject(send, 403, "已拒绝跨站请求，请在 course2md 页面中操作")
                 return

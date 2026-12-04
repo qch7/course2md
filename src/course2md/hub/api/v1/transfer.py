@@ -9,10 +9,12 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Header, Query, Request
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
+from ....jobs.bundle import MAX_BUNDLE_BYTES
 from ... import responses as r
 from ... import service
 from ...schemas import (
@@ -22,9 +24,17 @@ from ...schemas import (
     TransferPullRequest,
     TransferPushRequest,
 )
+from ..chunked import assemble_object, list_parts_payload, receive_part, require_chunk_store
 from .deps import CurrentUser, get_manager
 
 router = APIRouter()
+# 单个分块上限，与节点↔Hub 分块上传（hub/api/worker.py 的 MAX_PART_BYTES）用同一个值
+MAX_BUNDLE_PART_BYTES = 64 * 1024 * 1024
+MAX_BUNDLE_PARTS = MAX_BUNDLE_BYTES // (1024 * 1024)
+
+
+def _chunk_store(request: Request) -> Any:
+    return require_chunk_store(get_manager(request).queue.store)
 
 
 @router.get(
@@ -114,6 +124,66 @@ async def import_bundle(
             user=user,
             conflict=conflict,
             out_dir=out_dir,
+        )
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+class BundlePartsBody(BaseModel):
+    parts: int = Field(..., ge=1, le=MAX_BUNDLE_PARTS)
+
+
+@router.get("/bundles/{digest}/parts", tags=["互传"], summary="已收到的分块，用于断点续传")
+def bundle_parts(digest: str, request: Request, user: CurrentUser) -> dict[str, Any]:
+    return list_parts_payload(_chunk_store(request), digest)
+
+
+@router.put("/bundles/{digest}/parts/{index}", tags=["互传"], summary="上传一个分块（可带 X-Content-SHA256 校验）")
+async def upload_bundle_part(
+    digest: str,
+    index: int,
+    request: Request,
+    user: CurrentUser,
+    x_content_sha256: str | None = Header(None),
+) -> dict[str, Any]:
+    size = await receive_part(
+        _chunk_store(request),
+        digest,
+        index,
+        request,
+        x_content_sha256,
+        max_index=MAX_BUNDLE_PARTS,
+        max_part_bytes=MAX_BUNDLE_PART_BYTES,
+    )
+    return {"index": index, "size": size}
+
+
+@router.post(
+    "/bundles/{digest}/assemble",
+    tags=["互传"],
+    summary="拼接已上传的分块并导入课程产物包",
+    response_model=r.BundleImportResponse,
+)
+async def assemble_bundle(
+    digest: str,
+    body: BundlePartsBody,
+    request: Request,
+    user: CurrentUser,
+    conflict: str = Query("skip", description="冲突处理：skip（跳过）、overwrite（覆盖）、copy（另存副本）"),
+    out_dir: str | None = Query(None, description="本地模式可选输出根目录"),
+) -> dict[str, Any]:
+    manager = get_manager(request)
+    store = _chunk_store(request)
+    assemble_object(store, digest, body.parts, max_total_bytes=MAX_BUNDLE_BYTES)
+
+    fd, tmp_name = tempfile.mkstemp(prefix="c2m-bundle-upload-", suffix=".c2m.zip")
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        store.copy_to(digest, tmp_path)
+        store.delete(digest)  # 产物包基本不会重用，拼完就从对象库里挪走，避免白占空间
+        return await asyncio.to_thread(
+            service.import_bundle_file, manager, tmp_path, user=user, conflict=conflict, out_dir=out_dir
         )
     finally:
         tmp_path.unlink(missing_ok=True)

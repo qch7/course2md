@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import os
 import socket
@@ -23,6 +24,8 @@ from ..errors import Course2mdError
 from ..jobs.bundle import CONFLICT_MODES, MAX_BUNDLE_BYTES
 from ..jobs.job import ACTIVE_STATUSES
 from ..resolvers.base import TLS_HINT, tls_verify
+from ..storage import file_digest
+from ..util.chunked_upload import ChunkedUploadStalled, ChunkedUploadUnsupported, upload_in_chunks
 from ..util.jsonfile import read_json_object, write_json_private
 from ..worker.link import normalize_hub_url, token_hint
 
@@ -30,6 +33,12 @@ _CONNECT_TIMEOUT = 10.0
 _CATALOG_TIMEOUT = 20.0
 _TRANSFER_TIMEOUT = 180.0
 _REDIRECT_CODES = frozenset({301, 302, 303, 307, 308})
+# 推送的产物包超过这个大小就改用分块上传，绕开反向代理对单个请求体的限制（例如 Cloudflare 免费版 100 MB）；
+# 与节点↔Hub 分块上传（worker/client.py 的 UPLOAD_CHUNK_BYTES）用同一个值，两者各自独立声明
+_BUNDLE_CHUNK_BYTES = 32 * 1024 * 1024
+_BUNDLE_PART_ATTEMPTS = 3
+_BUNDLE_PART_TIMEOUT = 300.0
+_BUNDLE_ASSEMBLE_TIMEOUT = 600.0  # 对端拼接并校验整个文件，几百 MB 需要数秒到数十秒
 
 
 class TransferError(Course2mdError):
@@ -458,10 +467,19 @@ class RemoteHubClient:
         }
 
     def push_bundle(self, bundle_path: Path, *, conflict: str = "skip") -> dict[str, Any]:
-        """将本地打包好的 .c2m.zip 推送导入到对端 Hub。"""
+        """将本地打包好的 .c2m.zip 推送导入到对端 Hub。
+
+        超过 ``_BUNDLE_CHUNK_BYTES`` 时先尝试分块上传：绕开反向代理对单个请求体的限制（例如 Cloudflare
+        免费版 100 MB），分块上传中断后也只需要补传缺的部分。对端是不支持分块接口的旧版本 Hub 时
+        （``/bundles/{digest}/parts`` 返回 404），退回整文件一次性 POST。
+        """
         if conflict not in CONFLICT_MODES:
             raise TransferError(f"不支持的冲突策略：{conflict!r}", status_code=400)
         size = bundle_path.stat().st_size
+        if size > _BUNDLE_CHUNK_BYTES:
+            chunked = self._push_bundle_chunked(bundle_path, size, conflict)
+            if chunked is not None:
+                return chunked
         with bundle_path.open("rb") as handle:
             response = self._request(
                 "POST",
@@ -474,13 +492,92 @@ class RemoteHubClient:
                 data=handle,
                 timeout=(_CONNECT_TIMEOUT, _TRANSFER_TIMEOUT),
             )
+        return _parse_bundle_payload(response)
+
+    def _push_bundle_chunked(self, bundle_path: Path, size: int, conflict: str) -> dict[str, Any] | None:
+        """分块上传并让对端拼接导入。返回 None 表示对端不支持分块，调用方应退回整文件上传。"""
+        digest = file_digest(bundle_path)
         try:
-            payload = response.json()
-        except ValueError as exc:
-            raise TransferError("对端 Hub 返回的导入结果不是有效的 JSON", status_code=502) from exc
-        if not isinstance(payload, dict):
-            raise TransferError("对端 Hub 返回的导入结果格式异常", status_code=502)
-        return payload
+            return upload_in_chunks(
+                bundle_path,
+                size,
+                _BUNDLE_CHUNK_BYTES,
+                fetch_parts=lambda: self._bundle_received_parts(digest),
+                put_part=lambda index, data: self._put_bundle_part(digest, index, data),
+                assemble=lambda count: self._assemble_bundle(digest, count, conflict),
+            )
+        except ChunkedUploadUnsupported:
+            return None
+        except ChunkedUploadStalled as exc:
+            raise TransferError(str(exc), status_code=502) from exc
+
+    def _bundle_received_parts(self, digest: str) -> dict[int, int] | None:
+        """对端已收到的分块；对端没有分块接口（旧版本 Hub）时返回 None。"""
+        response = self.session.get(
+            f"{self.hub_url}/api/v1/bundles/{digest}/parts",
+            headers=self._headers(),
+            timeout=(_CONNECT_TIMEOUT, _CATALOG_TIMEOUT),
+            verify=self.verify,
+        )
+        if response.status_code == 404:
+            return None
+        if response.status_code >= 400:
+            detail = _error_detail(response)
+            response.close()
+            raise TransferError(
+                f"查询对端已收到的分块失败：{detail}", status_code=400 if response.status_code < 500 else 502
+            )
+        return {int(index): int(part_size) for index, part_size in response.json()["parts"].items()}
+
+    def _put_bundle_part(self, digest: str, index: int, data: bytes) -> None:
+        """上传一个分块，网络中断时退避重试；其它错误（鉴权、校验失败）直接抛出。"""
+        headers = self._headers(
+            {"Content-Type": "application/octet-stream", "X-Content-SHA256": hashlib.sha256(data).hexdigest()}
+        )
+        url = f"{self.hub_url}/api/v1/bundles/{digest}/parts/{index}"
+        for attempt in range(_BUNDLE_PART_ATTEMPTS):
+            try:
+                response = self.session.put(
+                    url,
+                    data=data,
+                    headers=headers,
+                    timeout=(_CONNECT_TIMEOUT, _BUNDLE_PART_TIMEOUT),
+                    verify=self.verify,
+                )
+            except requests.RequestException:
+                if attempt == _BUNDLE_PART_ATTEMPTS - 1:
+                    raise
+                time.sleep(min(2.0**attempt, 10.0))
+                continue
+            if response.status_code == 200:
+                return
+            detail = _error_detail(response)
+            response.close()
+            raise TransferError(
+                f"上传分块失败（HTTP {response.status_code}）：{detail}",
+                status_code=400 if response.status_code < 500 else 502,
+            )
+
+    def _assemble_bundle(self, digest: str, count: int, conflict: str) -> dict[str, Any] | None:
+        """请求对端拼接分块并导入。返回 None 表示对端提示分块不全，调用方会补传后再试一轮。"""
+        response = self.session.post(
+            f"{self.hub_url}/api/v1/bundles/{digest}/assemble",
+            params={"conflict": conflict},
+            json={"parts": count},
+            headers=self._headers(),
+            timeout=(_CONNECT_TIMEOUT, _BUNDLE_ASSEMBLE_TIMEOUT),
+            verify=self.verify,
+        )
+        if response.status_code == 409:
+            return None
+        if response.status_code >= 400:
+            detail = _error_detail(response)
+            response.close()
+            raise TransferError(
+                f"拼接产物包失败（HTTP {response.status_code}）：{detail}",
+                status_code=400 if response.status_code < 500 else 502,
+            )
+        return _parse_bundle_payload(response)
 
     def _download_stream(self, path: str, target_path: Path, *, params: dict[str, Any] | None = None) -> Path:
         target_path.parent.mkdir(parents=True, exist_ok=True)
@@ -543,6 +640,16 @@ class RemoteHubClient:
             target_path,
             params={"include_cache": "true"} if include_cache else None,
         )
+
+
+def _parse_bundle_payload(response: requests.Response) -> dict[str, Any]:
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise TransferError("对端 Hub 返回的导入结果不是有效的 JSON", status_code=502) from exc
+    if not isinstance(payload, dict):
+        raise TransferError("对端 Hub 返回的导入结果格式异常", status_code=502)
+    return payload
 
 
 __all__ = [

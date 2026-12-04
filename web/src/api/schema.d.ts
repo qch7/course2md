@@ -157,6 +157,57 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/bundles/{digest}/assemble": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** 拼接已上传的分块并导入课程产物包 */
+    post: operations["assemble_bundle_api_v1_bundles__digest__assemble_post"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/bundles/{digest}/parts": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** 已收到的分块，用于断点续传 */
+    get: operations["bundle_parts_api_v1_bundles__digest__parts_get"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/bundles/{digest}/parts/{index}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /** 上传一个分块（可带 X-Content-SHA256 校验） */
+    put: operations["upload_bundle_part_api_v1_bundles__digest__parts__index__put"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/config": {
     parameters: {
       query?: never;
@@ -1289,6 +1340,11 @@ export interface components {
       warnings: string[];
     } & {
       [key: string]: unknown;
+    };
+    /** BundlePartsBody */
+    BundlePartsBody: {
+      /** Parts */
+      parts: number;
     };
     /** ChatMessage */
     ChatMessage: {
@@ -4163,6 +4219,115 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["BundleImportResponse"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  assemble_bundle_api_v1_bundles__digest__assemble_post: {
+    parameters: {
+      query?: {
+        /** @description 冲突处理：skip（跳过）、overwrite（覆盖）、copy（另存副本） */
+        conflict?: string;
+        /** @description 本地模式可选输出根目录 */
+        out_dir?: string | null;
+      };
+      header?: never;
+      path: {
+        digest: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["BundlePartsBody"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["BundleImportResponse"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  bundle_parts_api_v1_bundles__digest__parts_get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        digest: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  upload_bundle_part_api_v1_bundles__digest__parts__index__put: {
+    parameters: {
+      query?: never;
+      header?: {
+        "x-content-sha256"?: string | null;
+      };
+      path: {
+        digest: string;
+        index: number;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
         };
       };
       /** @description Validation Error */

@@ -24,6 +24,7 @@ from ..config import default_worker_cache_days
 from ..core.queue import NODE_PROTOCOL, ClaimedTask, LeaseLost
 from ..stages.registry import STAGE_TYPES
 from ..storage import file_digest
+from ..util.chunked_upload import ChunkedUploadStalled, ChunkedUploadUnsupported, upload_in_chunks
 from ..util.job_refs import LOCAL_ONLY_DIRS, SCHEME, from_job_refs, job_refs, resolve_relative, to_job_refs
 from .runner import WorkerRunner
 
@@ -281,28 +282,32 @@ class HttpTransport:
 
     def _upload_chunked(self, path: Path, digest: str, size: int, progress: UploadProgress | None) -> bool:
         """分块上传并让 Hub 拼接校验。返回 False 表示 Hub 不支持分块，调用方改用整文件上传。"""
-        have = self._received_parts(digest)
-        if have is None:
-            return False
-        count = -(-size // UPLOAD_CHUNK_BYTES)
-        for _round in range(2):  # 第二轮用于拼接时发现 Hub 丢了分块（例如被清理）
-            with path.open("rb") as handle:
-                for index in range(count):
-                    length = min(UPLOAD_CHUNK_BYTES, size - index * UPLOAD_CHUNK_BYTES)
-                    if have.get(index) != length:
-                        handle.seek(index * UPLOAD_CHUNK_BYTES)
-                        self._put_part(digest, index, handle.read(length))
-                    if progress is not None:
-                        progress(min(size, (index + 1) * UPLOAD_CHUNK_BYTES), size)
-            response = self.session.post(
-                self._url(f"blobs/{digest}/assemble"), json={"parts": count}, timeout=ASSEMBLE_TIMEOUT
+        try:
+            upload_in_chunks(
+                path,
+                size,
+                UPLOAD_CHUNK_BYTES,
+                fetch_parts=lambda: self._received_parts(digest),
+                put_part=lambda index, data: self._put_part(digest, index, data),
+                assemble=lambda count: True if self._assemble_blob(digest, count) else None,
+                progress=progress,
             )
-            if response.status_code == 200:
-                return True
-            if response.status_code != 409:
-                raise HubError(f"拼接上传的文件失败（{response.status_code}）：{_detail(response)}")
-            have = self._received_parts(digest) or {}
-        raise HubError("分块上传后 Hub 仍缺少分块，请重试")
+        except ChunkedUploadUnsupported:
+            return False
+        except ChunkedUploadStalled as exc:
+            raise HubError(str(exc)) from exc
+        return True
+
+    def _assemble_blob(self, digest: str, count: int) -> bool:
+        """请求 Hub 拼接已上传的分块。返回 False 表示 Hub 提示分块不全，调用方会补传后再试一轮。"""
+        response = self.session.post(
+            self._url(f"blobs/{digest}/assemble"), json={"parts": count}, timeout=ASSEMBLE_TIMEOUT
+        )
+        if response.status_code == 200:
+            return True
+        if response.status_code == 409:
+            return False
+        raise HubError(f"拼接上传的文件失败（{response.status_code}）：{_detail(response)}")
 
     def _put_part(self, digest: str, index: int, data: bytes) -> None:
         """上传一个分块，网络中断时退避重试；其余错误（鉴权、校验失败）直接抛出。"""
