@@ -323,6 +323,14 @@ class RemoteHubClient:
             headers.update(extra)
         return headers
 
+    def _transport_error(self, exc: requests.RequestException) -> TransferError:
+        """把网络层异常转成带中文说明的 TransferError，避免界面上直接露出 requests 的原始英文报错。"""
+        if isinstance(exc, requests.exceptions.SSLError):
+            return TransferError(f"对端 Hub 的 {TLS_HINT}（{exc}）", status_code=502)
+        if isinstance(exc, requests.exceptions.Timeout):
+            return TransferError(f"连接对端 Hub 超时（{self.hub_url}），请检查网络或服务状态", status_code=502)
+        return TransferError(f"无法连接对端 Hub（{self.hub_url}）：{exc}", status_code=502)
+
     def _request(
         self,
         method: str,
@@ -347,12 +355,8 @@ class RemoteHubClient:
                 stream=stream,
                 allow_redirects=False,
             )
-        except requests.exceptions.SSLError as exc:
-            raise TransferError(f"对端 Hub 的 {TLS_HINT}（{exc}）", status_code=502) from None
-        except requests.exceptions.Timeout:
-            raise TransferError(f"连接对端 Hub 超时（{self.hub_url}），请检查网络或服务状态", status_code=502) from None
         except requests.RequestException as exc:
-            raise TransferError(f"无法连接对端 Hub（{self.hub_url}）：{exc}", status_code=502) from None
+            raise self._transport_error(exc) from None
 
         if response.status_code in _REDIRECT_CODES:
             location = response.headers.get("location", "")
@@ -513,12 +517,15 @@ class RemoteHubClient:
 
     def _bundle_received_parts(self, digest: str) -> dict[int, int] | None:
         """对端已收到的分块；对端没有分块接口（旧版本 Hub）时返回 None。"""
-        response = self.session.get(
-            f"{self.hub_url}/api/v1/bundles/{digest}/parts",
-            headers=self._headers(),
-            timeout=(_CONNECT_TIMEOUT, _CATALOG_TIMEOUT),
-            verify=self.verify,
-        )
+        try:
+            response = self.session.get(
+                f"{self.hub_url}/api/v1/bundles/{digest}/parts",
+                headers=self._headers(),
+                timeout=(_CONNECT_TIMEOUT, _CATALOG_TIMEOUT),
+                verify=self.verify,
+            )
+        except requests.RequestException as exc:
+            raise self._transport_error(exc) from None
         if response.status_code == 404:
             return None
         if response.status_code >= 400:
@@ -537,16 +544,14 @@ class RemoteHubClient:
         url = f"{self.hub_url}/api/v1/bundles/{digest}/parts/{index}"
         for attempt in range(_BUNDLE_PART_ATTEMPTS):
             try:
+                # 必须传单个数值而不是 (连接, 读取) 元组：urllib3 2.x 发送请求体时用的是连接超时，
+                # 元组里的 10 秒会变成整块 32 MB 的写入时限，上行慢一点就写入超时
                 response = self.session.put(
-                    url,
-                    data=data,
-                    headers=headers,
-                    timeout=(_CONNECT_TIMEOUT, _BUNDLE_PART_TIMEOUT),
-                    verify=self.verify,
+                    url, data=data, headers=headers, timeout=_BUNDLE_PART_TIMEOUT, verify=self.verify
                 )
-            except requests.RequestException:
+            except requests.RequestException as exc:
                 if attempt == _BUNDLE_PART_ATTEMPTS - 1:
-                    raise
+                    raise self._transport_error(exc) from None
                 time.sleep(min(2.0**attempt, 10.0))
                 continue
             if response.status_code == 200:
@@ -560,14 +565,17 @@ class RemoteHubClient:
 
     def _assemble_bundle(self, digest: str, count: int, conflict: str) -> dict[str, Any] | None:
         """请求对端拼接分块并导入。返回 None 表示对端提示分块不全，调用方会补传后再试一轮。"""
-        response = self.session.post(
-            f"{self.hub_url}/api/v1/bundles/{digest}/assemble",
-            params={"conflict": conflict},
-            json={"parts": count},
-            headers=self._headers(),
-            timeout=(_CONNECT_TIMEOUT, _BUNDLE_ASSEMBLE_TIMEOUT),
-            verify=self.verify,
-        )
+        try:
+            response = self.session.post(
+                f"{self.hub_url}/api/v1/bundles/{digest}/assemble",
+                params={"conflict": conflict},
+                json={"parts": count},
+                headers=self._headers(),
+                timeout=(_CONNECT_TIMEOUT, _BUNDLE_ASSEMBLE_TIMEOUT),
+                verify=self.verify,
+            )
+        except requests.RequestException as exc:
+            raise self._transport_error(exc) from None
         if response.status_code == 409:
             return None
         if response.status_code >= 400:

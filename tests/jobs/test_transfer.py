@@ -799,3 +799,32 @@ def test_a_small_bundle_is_still_pushed_in_one_request(push_env, monkeypatch) ->
     result = _push(push_env, log, limit=None)
     assert [entry for entry in log if entry[0] != "GET"] == [("POST", "/api/v1/bundles/import")]
     assert len(result["imported"]) == 1
+
+
+def test_part_uploads_use_a_single_timeout_value(push_env, monkeypatch) -> None:
+    """urllib3 2.x 发送请求体时用的是连接超时：传 (10, 300) 元组会让整块的写入时限只有 10 秒。"""
+    import requests
+
+    real = requests.Session.put
+    timeouts: list[Any] = []
+
+    def spy(self, url, **kwargs):
+        timeouts.append(kwargs.get("timeout"))
+        return real(self, url, **kwargs)
+
+    monkeypatch.setattr(requests.Session, "put", spy)
+    _push(push_env, [])
+    assert len(timeouts) == push_env.parts
+    assert all(isinstance(value, int | float) and value >= 60 for value in timeouts)
+
+
+def test_a_network_failure_while_uploading_a_part_is_reported_in_chinese(push_env, monkeypatch) -> None:
+    import requests
+
+    def broken(self, url, **kwargs):
+        raise requests.ConnectionError("Connection aborted.", TimeoutError("The write operation timed out"))
+
+    monkeypatch.setattr(requests.Session, "put", broken)
+    with pytest.raises(TransferError, match="无法连接对端 Hub") as excinfo:
+        _push(push_env, [])
+    assert excinfo.value.status_code == 502
