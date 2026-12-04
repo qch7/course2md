@@ -260,7 +260,12 @@ def _push_groups(
     conflict: str,
     include_cache: bool,
 ) -> dict[str, Any]:
-    """逐组导出产物包并推给对端，汇总对端返回的课程与导入结果。"""
+    """逐课次导出产物包并推给对端，汇总对端返回的课程与导入结果。
+
+    每个课次单独打包、单独上传（而不是把一门课的所有课次合并成一个大包一次性上传），
+    是为了避免大体积请求在对端网络（反向代理/防火墙）上更容易被中途掐断连接；
+    单课次失败也不会影响同一批次里其它已经传成功的课次。
+    """
     from ...jobs.bundle import export_bundle
     from ..transfer import RemoteHubClient
 
@@ -272,21 +277,22 @@ def _push_groups(
 
     with RemoteHubClient(hub_url, token) as remote:
         for course, jobs in groups:
-            fd, tmp_name = tempfile.mkstemp(prefix="c2m-push-", suffix=".c2m.zip")
-            os.close(fd)
-            tmp_path = Path(tmp_name)
-            try:
-                export_bundle(manager, jobs, tmp_path, course=course, include_cache=include_cache)
-                result = remote.push_bundle(tmp_path, conflict=conflict)
-            finally:
-                tmp_path.unlink(missing_ok=True)
-            remote_course = result.get("course")
-            if isinstance(remote_course, dict) and remote_course.get("id"):
-                courses_by_id[str(remote_course["id"])] = remote_course
-            imported.extend(result.get("imported") or [])
-            overwritten.extend(result.get("overwritten") or [])
-            skipped.extend(result.get("skipped") or [])
-            warnings.extend(result.get("warnings") or [])
+            for job in jobs:
+                fd, tmp_name = tempfile.mkstemp(prefix="c2m-push-", suffix=".c2m.zip")
+                os.close(fd)
+                tmp_path = Path(tmp_name)
+                try:
+                    export_bundle(manager, [job], tmp_path, course=course, include_cache=include_cache)
+                    result = remote.push_bundle(tmp_path, conflict=conflict)
+                finally:
+                    tmp_path.unlink(missing_ok=True)
+                remote_course = result.get("course")
+                if isinstance(remote_course, dict) and remote_course.get("id"):
+                    courses_by_id[str(remote_course["id"])] = remote_course
+                imported.extend(result.get("imported") or [])
+                overwritten.extend(result.get("overwritten") or [])
+                skipped.extend(result.get("skipped") or [])
+                warnings.extend(result.get("warnings") or [])
 
     return {
         "courses": list(courses_by_id.values()),
