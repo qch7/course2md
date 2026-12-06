@@ -34,7 +34,7 @@ def job_to_record(job: Job) -> dict[str, Any]:
         if job.result
         else None
     )
-    data["log_offset"], data["event_offset"] = job._log_count, job._event_seq
+    data["log_offset"], data["event_offset"] = job.offsets()
     return data
 
 
@@ -65,8 +65,7 @@ def job_from_record(data: dict[str, Any]) -> Job:
         )
     if job.out_dir.is_dir():
         job.files = collect_files(job.result or JobResult(output_dir=job.out_dir))
-    job._log_count = data["log_offset"]
-    job._event_seq = data["event_offset"]
+    job.restore_offsets(data["log_offset"], data["event_offset"])
     if job.status in ACTIVE_STATUSES:
         job.status, job.stage, job.message = "queued", "恢复", "服务已重启，正在接续未完成阶段"
         job.sub = None

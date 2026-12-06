@@ -422,22 +422,20 @@ class RemoteWorker(WorkerRunner):
     def finish(self, task: ClaimedTask, output: Any) -> Any:
         return output
 
-    def execute(self, task: ClaimedTask) -> None:
-        # 让 complete 携带上传的文件清单：包装 transport.complete
-        root = self.job_dir(task)
-        original = self.http.complete
-        self._active_job_id = task.job_id
+    def submit(self, task: ClaimedTask, output: Any, warnings: list[str], model: str) -> None:
+        """先上传本阶段写出或改动的文件，再连同文件清单提交，网络抖动时重试。"""
         declared = STAGE_TYPES.get(task.stage)
         backfill = declared is not None and declared.produces_media
+        self._complete_with_retry(
+            self.http.complete, task.id, self.job_dir(task), self.worker_id, output, warnings, model, backfill
+        )
 
-        def complete(task_id: str, worker_id: str, output: Any, warnings=None, model: str = "") -> str:
-            return self._complete_with_retry(original, task_id, root, worker_id, output, warnings, model, backfill)
-
-        self.transport.complete = complete  # type: ignore[method-assign]
+    def execute(self, task: ClaimedTask) -> None:
+        root = self.job_dir(task)
+        self._active_job_id = task.job_id
         try:
             super().execute(task)
         finally:
-            self.transport.complete = original  # type: ignore[method-assign]
             self._before.pop(task.id, None)
             self._fetched.pop(task.id, None)
             # 视频在节点上缓存到缓存期结束：失败后重试、同一节点接着做转写或抽帧都不必再传几百 MB。

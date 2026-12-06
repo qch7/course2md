@@ -326,11 +326,7 @@ class JobManager:
         def progress(stage: str, fraction: float, message: str, sub: float | None = None) -> None:
             with job.locked():
                 job.stage, job.progress, job.sub, job.message = stage, max(0.0, min(1.0, fraction)), sub, message
-                scale = sub if sub is not None else job.progress
-                bucket = (stage, int(scale * 10))
-                if message and bucket != job._log_bucket:
-                    job._log_bucket = bucket
-                    job.log(f"{stage} · {message}")
+                if job.log_progress(stage, sub if sub is not None else job.progress, message):
                     self.save_job(job)
 
         return progress

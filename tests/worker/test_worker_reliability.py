@@ -338,3 +338,38 @@ def test_a_failed_publish_puts_every_file_back(tmp_path, monkeypatch):
         assert queue.get(task)["status"] == "leased"
     finally:
         manager.close()
+
+
+def test_runner_hands_the_result_to_submit_and_interrupt_cancels_the_running_stage(tmp_path, monkeypatch):
+    """子类通过 submit 改变提交方式（远程节点先上传文件），interrupt 取消正在执行的阶段，都不必碰私有成员。"""
+    started = threading.Event()
+
+    def wait_for_cancel(ctx, inputs):
+        started.set()
+        while not ctx.cancel.is_set():
+            time.sleep(0.01)
+
+    stages = iter([lambda ctx, inputs: None, wait_for_cancel])
+    monkeypatch.setattr(
+        "course2md.worker.runner.create_stage", lambda *a, **k: SimpleNamespace(run=next(stages), resources=dict)
+    )
+    db, queue, runner, task = _runner_with_stage(tmp_path, None)
+    submitted = []
+    runner.submit = lambda task, output, warnings, model: submitted.append(task.id)
+    try:
+        assert runner.run_once()
+        assert submitted == [task]
+
+        second = queue.enqueue(
+            "job", "output", {"options": options_to_dict(JobOptions(source="x", out_dir=tmp_path)), "inputs": None}
+        )
+        worker = threading.Thread(target=runner.run_once)
+        worker.start()
+        assert started.wait(5)
+        runner.interrupt()
+        worker.join(5)
+        assert not worker.is_alive()
+        assert queue.get(second)["status"] == "pending"  # 停机导致的取消交还任务
+        assert submitted == [task]
+    finally:
+        db.dispose()

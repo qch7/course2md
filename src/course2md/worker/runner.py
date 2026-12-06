@@ -119,10 +119,15 @@ class WorkerRunner:
         self._thread.start()
         return self
 
-    def stop(self, timeout: float = 15) -> None:
+    def interrupt(self) -> None:
+        """让主循环停下并取消正在执行的阶段，不等待、不下线；停机时由调用方自己 join 与下线。"""
         self._stop.set()
-        if self._current_cancel is not None:
-            self._current_cancel.set()
+        cancel = self._current_cancel
+        if cancel is not None:
+            cancel.set()
+
+    def stop(self, timeout: float = 15) -> None:
+        self.interrupt()
         if self._thread is not None:
             self._thread.join(timeout=timeout)
         try:
@@ -273,11 +278,13 @@ class WorkerRunner:
         output = self.finish(task, output)
         ctx.check()
         if not run.lost.is_set():
-            self.transport.complete(
-                task.id, self.worker_id, encode(output), run.warnings, model=output_model(task.stage, options)
-            )
+            self.submit(task, encode(output), run.warnings, output_model(task.stage, options))
         else:
             run.outcome = "released"
+
+    def submit(self, task: ClaimedTask, output: Any, warnings: list[str], model: str) -> None:
+        """把编码后的阶段输出交给 Hub。远程节点覆盖它，先上传本阶段写出的文件再提交。"""
+        self.transport.complete(task.id, self.worker_id, output, warnings, model=model)
 
     def _on_cancelled(self, task: ClaimedTask, run: _TaskRun, message: str) -> None:
         """停机导致的取消交还任务，用户取消则回报为已取消。"""
