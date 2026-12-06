@@ -12,13 +12,14 @@ import tempfile
 import time
 import uuid
 import zipfile
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 from ...agents import AgentConfig
 from ...config import LlmConfig
+from ...core.versions import NoteVersions
 from ...errors import InvalidRequest
 from ...pipeline import JobResult
 from ...resolvers import public_source
@@ -28,7 +29,7 @@ from ...util.job_refs import from_job_refs, resolve_relative
 from ...util.text import safe_name
 from ..job import ACTIVE_STATUSES, Job, collect_files
 from ..manager import JobManager
-from ..records import CourseRecord
+from ..records import CourseRecord, CourseView, SessionRecord, ViewOption
 from ..stage_cache import restore_stage_cache
 from .format import (
     BUNDLE_FORMAT,
@@ -38,19 +39,37 @@ from .format import (
     MAX_BUNDLE_FILES,
     MAX_MANIFEST_BYTES,
     MAX_UNCOMPRESSED_BYTES,
+    ImportSummary,
+    SkippedSession,
+    UntrustedJson,
     _check_archive_entry,
     _read_zip_member,
     _sanitize_messages,
 )
 
 
+def _optional_int(value: object) -> int | None:
+    """清单里的整数字段：类型不对就当作没有（bool 也是 int 的子类，要排除）。"""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _view_options(value: object) -> list[ViewOption]:
+    if not isinstance(value, list):
+        return []
+    return [
+        {"id": item["id"], "label": str(item.get("label") or ""), "default": bool(item.get("default"))}
+        for item in value
+        if isinstance(item, dict) and _optional_int(item.get("id")) is not None
+    ]
+
+
 def _match_course(
     manager: JobManager,
     owner: str,
     root: Path,
-    course_meta: dict[str, Any],
+    course_meta: UntrustedJson,
     fallback_title: str,
-) -> dict[str, Any]:
+) -> CourseRecord:
     title = str(course_meta.get("course") or course_meta.get("title") or fallback_title or "导入课程").strip()
     incoming_source = str(course_meta.get("source") or "").strip()
     with manager.locked():
@@ -60,14 +79,14 @@ def _match_course(
             cand_source = str(candidate.get("source") or "")
             cand_public = public_source(cand_source) if cand_source else ""
             if incoming_source and cand_public == incoming_source and str(candidate.get("title") or "") == title:
-                return copy.deepcopy(dict(candidate))
+                return copy.deepcopy(candidate)
         for candidate in owned:
             if (
                 str(candidate.get("title") or "") == title
                 and Path(str(candidate.get("out_dir") or "")).resolve() == root
             ):
                 # 深拷贝：导入过程中会改课次列表里的条目，浅拷贝等于在锁外改线上记录，导入失败也撤不回
-                return copy.deepcopy(dict(candidate))
+                return copy.deepcopy(candidate)
 
         base_id = hashlib.sha256(f"{owner}\n{root}\nimported:{title}".encode()).hexdigest()[:20]
         course_id = base_id
@@ -75,7 +94,7 @@ def _match_course(
         if existing is not None and existing.get("owner") != owner:
             course_id = uuid.uuid4().hex[:20]
 
-        sessions: list[dict[str, Any]] = []
+        sessions: list[SessionRecord] = []
         course_dir = safe_name(title, "未分类")
         for item in course_meta.get("sessions") or []:
             if not isinstance(item, dict):
@@ -89,10 +108,10 @@ def _match_course(
                     "id": str(item.get("id") or ""),
                     "date": str(item.get("date") or ""),
                     "title": str(item.get("title") or ""),
-                    "views": item.get("views"),
-                    "week": item.get("week"),
+                    "views": _optional_int(item.get("views")),
+                    "week": _optional_int(item.get("week")),
                     "course": str(item.get("course") or title),
-                    "meta": dict(item.get("meta") or {}),
+                    "meta": dict(item["meta"]) if isinstance(item.get("meta"), dict) else {},
                     "folder": str(root / course_dir / folder_name),
                 }
             )
@@ -105,7 +124,7 @@ def _match_course(
             "out_dir": str(root),
             "resolver": str(course_meta.get("resolver") or ""),
             "resolver_label": str(course_meta.get("resolver_label") or ""),
-            "view_options": list(course_meta.get("view_options") or []),
+            "view_options": _view_options(course_meta.get("view_options")),
             "term_start": str(course_meta.get("term_start") or ""),
             "term_source": str(course_meta.get("term_source") or ""),
             "sessions": sessions,
@@ -214,7 +233,7 @@ def _install_staged(staging: Path, target_dir: Path, *, replace_existing: bool) 
 def _stage_job_files(
     archive: zipfile.ZipFile,
     key: str,
-    file_records: list[dict[str, Any]],
+    file_records: Sequence[object],
     target_dir: Path,
     budget: list[int],
 ) -> Path:
@@ -248,7 +267,7 @@ def _stage_job_files(
 def _read_stage_cache(
     archive: zipfile.ZipFile,
     key: str,
-    raw: Any,
+    raw: object,
     names: set[str],
     budget: list[int],
 ) -> list[tuple[dict[str, Any], Any]]:
@@ -275,7 +294,7 @@ def _read_stage_cache(
 
 
 def _sanitize_imported_options(
-    raw_options: dict[str, Any] | None,
+    raw_options: object,
     target_dir: Path,
     *,
     server_mode: bool,
@@ -298,7 +317,7 @@ def _sanitize_imported_options(
     return replace(options, out_dir=target_dir, llm=llm_cfg, agent=agent_cfg)
 
 
-def _resolve_result(raw_result: dict[str, Any] | None, target_dir: Path, timings: dict[str, float]) -> JobResult:
+def _resolve_result(raw_result: object, target_dir: Path, timings: dict[str, float]) -> JobResult:
     resolved_dir = target_dir.resolve()
     resolved_paths: dict[str, Path | None] = {
         "notes": None,
@@ -334,8 +353,8 @@ def _resolve_result(raw_result: dict[str, Any] | None, target_dir: Path, timings
     )
 
 
-def _merge_course_session(course: dict[str, Any], job: Job) -> None:
-    sessions: list[dict[str, Any]] = list(course.get("sessions") or [])
+def _merge_course_session(course: CourseRecord, job: Job) -> None:
+    sessions: list[SessionRecord] = list(course.get("sessions") or [])
     folder_str = str(job.out_dir)
     for item in sessions:
         if (job.session_id and item.get("id") == job.session_id) or item.get("folder") == folder_str:
@@ -369,7 +388,7 @@ class _ImportReport:
 
     imported: list[dict[str, Any]] = field(default_factory=list)
     overwritten: list[dict[str, Any]] = field(default_factory=list)
-    skipped: list[dict[str, Any]] = field(default_factory=list)
+    skipped: list[SkippedSession] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
 
@@ -387,7 +406,7 @@ class _ImportContext:
     archive: zipfile.ZipFile
     names: set[str]
     budget: list[int]
-    course: dict[str, Any]
+    course: CourseRecord
     report: _ImportReport = field(default_factory=_ImportReport)
 
 
@@ -416,7 +435,7 @@ def _open_bundle(bundle_path: Path) -> zipfile.ZipFile:
         raise InvalidRequest("上传的文件不是有效的 course2md 产物包（ZIP 格式无效）") from exc
 
 
-def _read_manifest(archive: zipfile.ZipFile, budget: list[int]) -> tuple[set[str], list[Any], dict[str, Any]]:
+def _read_manifest(archive: zipfile.ZipFile, budget: list[int]) -> tuple[set[str], list[object], UntrustedJson]:
     """校验归档的条目数、路径与总大小并解析清单，返回（成员名集合，课次清单，课程清单）。"""
     infos = archive.infolist()
     if len(infos) > MAX_BUNDLE_FILES + 50:
@@ -444,12 +463,12 @@ def _read_manifest(archive: zipfile.ZipFile, budget: list[int]) -> tuple[set[str
     if not isinstance(raw_jobs, list) or not raw_jobs:
         raise InvalidRequest("产物包中没有可导入的课次")
     raw_course = manifest.get("course")
-    course_meta: dict[str, Any] = raw_course if isinstance(raw_course, dict) else {}
+    course_meta: UntrustedJson = raw_course if isinstance(raw_course, dict) else {}
     return names, raw_jobs, course_meta
 
 
 def _plan_target(
-    ctx: _ImportContext, entry: dict[str, Any], key: str, title: str, job_course: str, session_id: str
+    ctx: _ImportContext, entry: UntrustedJson, key: str, title: str, job_course: str, session_id: str
 ) -> _ImportTarget:
     """决定课次落盘目录，并按冲突策略判断跳过、覆盖或另存副本。"""
     folder_name = safe_name(
@@ -485,7 +504,7 @@ def _plan_target(
 
 def _job_from_entry(
     ctx: _ImportContext,
-    entry: dict[str, Any],
+    entry: UntrustedJson,
     *,
     job_id: str,
     target_dir: Path,
@@ -515,7 +534,7 @@ def _job_from_entry(
         course_id=ctx.course["id"],
         session_id=session_id,
         session_date=str(entry.get("session_date") or ""),
-        week=entry.get("week") if isinstance(entry.get("week"), int) else None,
+        week=_optional_int(entry.get("week")),
         status=status,
         stage=str(entry.get("stage") or "完成"),
         progress=float(1.0 if entry.get("progress") is None else entry["progress"]),
@@ -534,7 +553,7 @@ def _job_from_entry(
     return job, result
 
 
-def _restore_versions(ctx: _ImportContext, versions: Any, job_id: str, raw_versions: Any) -> int:
+def _restore_versions(ctx: _ImportContext, versions: NoteVersions, job_id: str, raw_versions: object) -> int:
     """按版本号顺序把包内的笔记版本写回版本库，返回成功还原的数量。"""
     restored = 0
     if not isinstance(raw_versions, list):
@@ -564,11 +583,9 @@ def _restore_versions(ctx: _ImportContext, versions: Any, job_id: str, raw_versi
 
 
 def _import_versions(
-    ctx: _ImportContext, entry: dict[str, Any], job: Job, result: JobResult, *, overwrite: bool
+    ctx: _ImportContext, entry: UntrustedJson, job: Job, result: JobResult, *, overwrite: bool
 ) -> None:
-    versions = getattr(ctx.manager, "versions", None)
-    if versions is None:
-        return
+    versions = ctx.manager.versions
     if overwrite:
         versions.discard(job.id)
     restored = _restore_versions(ctx, versions, job.id, entry.get("versions") or [])
@@ -588,7 +605,7 @@ def _undo_install(staging: Path, target_dir: Path, replaced: Path | None) -> Non
 
 def _install_entry(
     ctx: _ImportContext,
-    entry: dict[str, Any],
+    entry: UntrustedJson,
     target: _ImportTarget,
     staging: Path,
     *,
@@ -629,7 +646,7 @@ def _install_entry(
     return job, result
 
 
-def _import_entry(ctx: _ImportContext, entry: Any) -> None:
+def _import_entry(ctx: _ImportContext, entry: object) -> None:
     """导入清单中的一个课次，结果记入 ``ctx.report``。"""
     if not isinstance(entry, dict) or not entry.get("key"):
         raise InvalidRequest("产物包课次清单格式无效")
@@ -673,16 +690,15 @@ def _import_entry(ctx: _ImportContext, entry: Any) -> None:
 
 
 def _save_imported_course(
-    manager: JobManager, course: dict[str, Any], existed_before: bool, report: _ImportReport
-) -> Any:
+    manager: JobManager, course: CourseRecord, existed_before: bool, report: _ImportReport
+) -> CourseView | None:
     """有课次落地时保存课程记录；返回写入后的课程视图，没有变化且课程原本不存在时为 None。"""
     if report.imported or report.overwritten:
         course["updated_at"] = time.time()
-        record = cast(CourseRecord, course)
         with manager.locked():
-            manager.store.save_course(record)
-            manager.courses[record["id"]] = record
-        return manager.course_snapshot(record)
+            manager.store.save_course(course)
+            manager.courses[course["id"]] = course
+        return manager.course_snapshot(course)
     if existed_before:
         return manager.course_snapshot(manager.courses[course["id"]])
     return None
@@ -698,7 +714,7 @@ def import_bundle(
     server_mode: bool = False,
     is_admin: bool = True,
     origin_label: str = "产物包",
-) -> dict[str, Any]:
+) -> ImportSummary:
     """校验并导入 .c2m.zip 课程产物包到目标 Hub。"""
     if conflict not in CONFLICT_MODES:
         raise InvalidRequest(f"不支持的冲突处理策略：{conflict!r}，可选 {', '.join(CONFLICT_MODES)}")
@@ -711,7 +727,8 @@ def import_bundle(
 
     with _open_bundle(bundle_path) as archive:
         names, raw_jobs, course_meta = _read_manifest(archive, budget)
-        first_title = str(raw_jobs[0].get("course") or raw_jobs[0].get("title") or "导入课程")
+        first = raw_jobs[0] if isinstance(raw_jobs[0], dict) else {}
+        first_title = str(first.get("course") or first.get("title") or "导入课程")
         course = _match_course(manager, owner, root, course_meta, first_title)
         existed_before = course["id"] in manager.courses
 

@@ -25,12 +25,12 @@ def active_work(manager: JobManager) -> dict[str, int]:
     """重启会打断的工作：运行中的课次、正在执行阶段的本机节点与对外连接。"""
     with manager.locked():
         jobs = sum(1 for job in manager.jobs.values() if job.status in ACTIVE_STATUSES and job.deleted_at is None)
-    nodes = getattr(manager, "local_nodes", None)
-    links = getattr(manager, "hub_links", None)
+    nodes = manager.local_nodes
+    links = manager.hub_links
     return {
         "jobs": jobs,
         "nodes": sum(1 for item in nodes.list_nodes() if item["busy"]) if nodes is not None else 0,
-        "links": sum(1 for item in links.list_links() if item["current_task"]) if links is not None else 0,
+        "links": sum(1 for item in links.list_links() if item["current_task"]),
     }
 
 

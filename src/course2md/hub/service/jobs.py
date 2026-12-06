@@ -104,9 +104,7 @@ def cancel_job(manager: JobManager, job_id: str, user: User = LOCAL_USER) -> dic
 def job_tasks(manager: JobManager, job_id: str, user: User = LOCAL_USER) -> list[dict]:
     """任务各阶段的执行记录（节点、状态、耗时、摘要与中间产物），不含选项与输入。"""
     job = get_job(manager, job_id, user)
-    queue = getattr(manager, "queue", None)
-    if queue is None:
-        return []
+    queue = manager.queue
     hidden = ("payload", "cache_key")
     root = job.out_dir.resolve()
     return [

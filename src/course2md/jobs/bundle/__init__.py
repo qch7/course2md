@@ -18,6 +18,10 @@ from .format import (
     MAX_BUNDLE_FILES,
     MAX_MANIFEST_BYTES,
     MAX_UNCOMPRESSED_BYTES,
+    BundleManifest,
+    ExportSummary,
+    ImportSummary,
+    SkippedSession,
 )
 from .importer import import_bundle
 
@@ -29,6 +33,10 @@ __all__ = [
     "MAX_BUNDLE_FILES",
     "MAX_MANIFEST_BYTES",
     "MAX_UNCOMPRESSED_BYTES",
+    "BundleManifest",
+    "ExportSummary",
+    "ImportSummary",
+    "SkippedSession",
     "export_bundle",
     "import_bundle",
 ]

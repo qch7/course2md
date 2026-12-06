@@ -47,7 +47,8 @@ class SessionRecord(TypedDict):
     id: str
     date: str
     title: str
-    views: int
+    # 从产物包导入、清单里没有的课次不知道机位数，存的是 None
+    views: int | None
     week: int | None
     course: str
     meta: dict[str, Any]

@@ -13,6 +13,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from ... import __version__
+from ...core.versions import NoteVersions
 from ...errors import InvalidRequest
 from ...resolvers import public_source
 from ...stages.codec import options_to_dict
@@ -27,6 +28,13 @@ from .format import (
     MAX_BUNDLE_BYTES,
     MAX_BUNDLE_FILES,
     MAX_UNCOMPRESSED_BYTES,
+    BundleCourse,
+    BundleFile,
+    BundleJob,
+    BundleManifest,
+    BundleSession,
+    BundleVersion,
+    ExportSummary,
     _sanitize_messages,
     _should_pack,
 )
@@ -58,7 +66,7 @@ def _portable_file_bytes(path: Path, relative: PurePosixPath, out_dir: Path) -> 
     return raw
 
 
-def _serialize_course(course: CourseRecord | None, jobs: list[Job]) -> dict[str, Any] | None:
+def _serialize_course(course: CourseRecord | None, jobs: list[Job]) -> BundleCourse | None:
     if course is None:
         first = jobs[0] if jobs else None
         if first is None:
@@ -77,7 +85,7 @@ def _serialize_course(course: CourseRecord | None, jobs: list[Job]) -> dict[str,
             "updated_at": time.time(),
             "sessions": [],
         }
-    sessions: list[dict[str, Any]] = []
+    sessions: list[BundleSession] = []
     for session in course.get("sessions") or []:
         if not isinstance(session, dict):
             continue
@@ -119,18 +127,50 @@ class _PackTotals:
     size: int = 0
 
 
-def _check_exportable(jobs: list[Job]) -> None:
+@dataclass(frozen=True)
+class _JobStamp:
+    """打包开始时课次的处理状态；打包结束时再比一次，判断期间有没有开始新的处理。"""
+
+    run_id: str
+    revision: int
+    status: str
+    pending_messages: int
+    deleted_at: float | None
+
+
+def _stamp(job: Job) -> _JobStamp:
+    with job.locked():
+        return _JobStamp(job.run_id, job.revision, job.status, job.pending_messages, job.deleted_at)
+
+
+def _check_exportable(jobs: list[Job]) -> list[_JobStamp]:
+    """确认课次可以打包，并记下各课次此刻的状态。"""
     if not jobs:
         raise InvalidRequest("没有可导出或传输的课次产物")
+    stamps: list[_JobStamp] = []
     for job in jobs:
         with job.locked():
             if job.status in ACTIVE_STATUSES or job.pending_messages:
                 raise InvalidRequest(f"课次「{job.title}」正在处理中，请等待完成后再导出或传输")
             if not job.out_dir.is_dir():
                 raise InvalidRequest(f"课次「{job.title}」的输出目录不存在，无法打包")
+            stamps.append(_stamp(job))
+    return stamps
 
 
-def _job_manifest_entry(job: Job, key: str) -> tuple[Path, dict[str, Any]]:
+def _check_unchanged(manager: JobManager, jobs: list[Job], stamps: list[_JobStamp]) -> None:
+    """打包期间课次被重新运行、追问、移入回收站或被同目录的新任务换下时，包里可能新旧文件混杂。
+
+    打包几百 MB 要一段时间，全程锁住课次会让重新运行、追问一直卡着；所以不加锁，打包完再核对，
+    有变化就作废这个包，让用户等处理完成后重试。
+    """
+    with manager.locked():
+        for job, stamp in zip(jobs, stamps, strict=True):
+            if manager.jobs.get(job.id) is not job or _stamp(job) != stamp:
+                raise InvalidRequest(f"课次「{job.title}」在打包期间开始了新的处理，产物可能不完整，请等它完成后重试")
+
+
+def _job_manifest_entry(job: Job, key: str) -> tuple[Path, BundleJob]:
     """在任务锁内生成清单条目；来源与选项在此脱敏，目录内路径改写为 ``job://`` 引用。"""
     with job.locked():
         out_dir = job.out_dir.resolve()
@@ -141,14 +181,14 @@ def _job_manifest_entry(job: Job, key: str) -> tuple[Path, dict[str, Any]]:
             if isinstance(raw_opts.get("source"), str) and raw_opts["source"]:
                 raw_opts["source"] = public_source(raw_opts["source"])
             serialized_options = to_job_refs(raw_opts, out_dir)
-        serialized_result: dict[str, Any] | None = None
+        serialized_result: dict[str, str | None] | None = None
         if job.result is not None:
             raw_result = {
                 name: str(getattr(job.result, name)) if getattr(job.result, name) else None
                 for name in ("notes", "detailed_notes", "brief_notes", "note_workspace")
             }
             serialized_result = to_job_refs(raw_result, out_dir)
-        job_meta: dict[str, Any] = {
+        job_meta: BundleJob = {
             "key": key,
             "origin_id": job.id,
             "title": job.title,
@@ -179,9 +219,9 @@ def _job_manifest_entry(job: Job, key: str) -> tuple[Path, dict[str, Any]]:
 
 def _pack_job_files(
     archive: zipfile.ZipFile, key: str, job: Job, out_dir: Path, totals: _PackTotals
-) -> list[dict[str, Any]]:
+) -> list[BundleFile]:
     """把课次目录下允许打包的文件写入归档，返回带校验和的文件清单。"""
-    file_records: list[dict[str, Any]] = []
+    file_records: list[BundleFile] = []
     for path in sorted(out_dir.rglob("*")):
         if path.is_symlink() or not path.is_file():
             continue
@@ -194,7 +234,11 @@ def _pack_job_files(
         rel = PurePosixPath(path.relative_to(out_dir).as_posix())
         if not _should_pack(rel):
             continue
-        payload = _portable_file_bytes(path, rel, out_dir)
+        try:
+            payload = _portable_file_bytes(path, rel, out_dir)
+        except FileNotFoundError:
+            # 扫描之后被删掉（存储页回收视频、关键帧）：包里本来就不该再有它
+            continue
         totals.files += 1
         totals.size += len(payload)
         if totals.files > MAX_BUNDLE_FILES:
@@ -215,9 +259,9 @@ def _pack_job_files(
     return file_records
 
 
-def _pack_versions(archive: zipfile.ZipFile, key: str, versions: Any, job_id: str) -> list[dict[str, Any]]:
+def _pack_versions(archive: zipfile.ZipFile, key: str, versions: NoteVersions, job_id: str) -> list[BundleVersion]:
     """把笔记版本历史写入归档，返回版本清单。"""
-    version_entries: list[dict[str, Any]] = []
+    version_entries: list[BundleVersion] = []
     for ver in versions.export_all(job_id):
         num = int(ver["version"])
         detailed_arc = f"jobs/{key}/versions/v{num}.detailed.md"
@@ -272,20 +316,20 @@ def export_bundle(
     *,
     course: CourseRecord | None = None,
     include_cache: bool = False,
-) -> dict[str, Any]:
+) -> ExportSummary:
     """将一个或多个已完成课次任务打包为便携的 .c2m.zip 产物包。
 
     include_cache 为 True 时同时带上各阶段的输出（转写、画面、校对结果等），
     目标 Hub 导入后可以直接从中间阶段重新运行，不必重新下载与转写。
     """
-    _check_exportable(jobs)
+    stamps = _check_exportable(jobs)
 
     target_path = Path(target_path)
     target_path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=target_path.parent, prefix=".c2m-bundle-", suffix=".zip")
     os.close(fd)
     totals = _PackTotals()
-    job_entries: list[dict[str, Any]] = []
+    job_entries: list[BundleJob] = []
 
     try:
         with zipfile.ZipFile(tmp_name, "w", compression=zipfile.ZIP_DEFLATED) as archive:
@@ -294,14 +338,12 @@ def export_bundle(
                 out_dir, job_meta = _job_manifest_entry(job, key)
                 job_meta["files"] = _pack_job_files(archive, key, job, out_dir, totals)
 
-                versions = getattr(manager, "versions", None)
-                if versions is not None:
-                    job_meta["versions"] = _pack_versions(archive, key, versions, job.id)
+                job_meta["versions"] = _pack_versions(archive, key, manager.versions, job.id)
                 if include_cache:
                     job_meta["stage_cache"] = _pack_stage_cache(archive, key, manager, job, totals)
                 job_entries.append(job_meta)
 
-            manifest = {
+            manifest: BundleManifest = {
                 "format": BUNDLE_FORMAT,
                 "version": BUNDLE_VERSION,
                 "exported_at": time.time(),
@@ -311,6 +353,7 @@ def export_bundle(
             }
             archive.writestr("bundle.json", (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
 
+        _check_unchanged(manager, jobs, stamps)
         if Path(tmp_name).stat().st_size > MAX_BUNDLE_BYTES:
             raise InvalidRequest(f"产物包大小超过上限（{MAX_BUNDLE_BYTES // (1024 * 1024)} MB）")
         os.replace(tmp_name, target_path)

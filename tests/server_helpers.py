@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -42,6 +43,33 @@ def hub(tmp_path, monkeypatch):
 
     yield SimpleNamespace(manager=manager, accounts=accounts, client=client, data=tmp_path / "data")
     manager.close()
+
+
+@pytest.fixture
+def idle_manager():
+    """真实的任务管理器工厂，不启动调度与清理线程，测试结束时统一关闭。
+
+    直接调用 ``_run``、``_chat`` 等内部步骤的测试用它：排进队列的任务不会被后台线程抢先取走。
+    """
+    created: list[server.JobManager] = []
+
+    def make(root: Path, *, mode: str = "local") -> server.JobManager:
+        manager = server.JobManager(
+            root / ".course2md" / "workspace.sqlite3", builtin_worker=False, mode=mode, background=False
+        )
+        created.append(manager)
+        return manager
+
+    yield make
+    for manager in created:
+        manager.close()
+
+
+def run_stages_locally(monkeypatch) -> None:
+    """让队列执行器在本进程内直接运行阶段，省去节点领取任务的往返。"""
+    monkeypatch.setattr(
+        "course2md.stages.executor.QueueExecutor.run", lambda self, stage, ctx, inputs: stage.run(ctx, inputs)
+    )
 
 
 def register_first_admin(client, username, password="password-123"):

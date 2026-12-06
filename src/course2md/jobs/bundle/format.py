@@ -6,12 +6,12 @@ import stat
 import uuid
 import zipfile
 from collections.abc import Mapping, Sequence
-from pathlib import PurePosixPath
-from typing import Any
+from pathlib import Path, PurePosixPath
+from typing import Any, TypedDict
 
 from ...errors import InvalidRequest
 from ..job import ACTIVE_STATUSES
-from ..records import MessageRecord
+from ..records import CourseView, MessageRecord, ViewOption
 
 BUNDLE_FORMAT = "course2md-bundle"
 BUNDLE_VERSION = 1
@@ -20,6 +20,123 @@ MAX_UNCOMPRESSED_BYTES = 1024 * 1024 * 1024
 MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 MAX_BUNDLE_FILES = 5000
 CONFLICT_MODES = ("skip", "overwrite", "copy")
+
+# 产物包里的 JSON 对象在通过校验之前一律按这个类型处理：结构不可信，每个字段读取时都要检查类型
+UntrustedJson = dict[str, Any]
+
+
+class BundleFile(TypedDict):
+    """``bundle.json`` 中课次的一个文件；``rel`` 是相对课次目录的 POSIX 路径。"""
+
+    rel: str
+    size: int
+    sha256: str
+
+
+class BundleVersion(TypedDict):
+    """一个笔记版本；``brief_file`` 为空表示该版本没有缩略版。"""
+
+    version: int
+    label: str
+    model: str
+    created_at: float
+    detailed_file: str
+    brief_file: str
+
+
+class BundleSession(TypedDict):
+    """课程下的一个课次。本机目录只带目录名，导入时在目标 Hub 的输出根下重新安排。"""
+
+    id: str
+    date: str
+    title: str
+    views: int | None
+    week: int | None
+    course: str
+    meta: dict[str, Any]
+    folder_name: str
+
+
+class BundleCourse(TypedDict):
+    origin_id: str
+    title: str
+    course: str
+    source: str
+    resolver: str
+    resolver_label: str
+    view_options: list[ViewOption]
+    term_start: str
+    term_source: str
+    updated_at: float
+    sessions: list[BundleSession]
+
+
+class _BundleJobRequired(TypedDict):
+    key: str
+    origin_id: str
+    title: str
+    course: str
+    session_id: str
+    session_date: str
+    week: int | None
+    folder_name: str
+    source: str
+    status: str
+    stage: str
+    progress: float
+    message: str
+    error: str
+    agent: str
+    agent_model: str
+    timings: dict[str, float]
+    started_at: float
+    messages: list[MessageRecord]
+    revision: int
+    options: dict[str, Any] | None
+    result: dict[str, Any] | None
+    versions: list[BundleVersion]
+    files: list[BundleFile]
+
+
+class BundleJob(_BundleJobRequired, total=False):
+    """一个课次。``stage_cache`` 只在导出时选了「带上阶段缓存」才有，元信息由 ``stage_cache`` 模块定义。"""
+
+    stage_cache: list[dict[str, Any]]
+
+
+class BundleManifest(TypedDict):
+    """``bundle.json``：导出方写出的完整结构。导入方不能假设对方遵守它，见 :data:`UntrustedJson`。"""
+
+    format: str
+    version: int
+    exported_at: float
+    course2md_version: str
+    course: BundleCourse | None
+    jobs: list[BundleJob]
+
+
+class ExportSummary(TypedDict):
+    path: Path
+    job_count: int
+    file_count: int
+    size: int
+
+
+class SkippedSession(TypedDict):
+    title: str
+    session_id: str
+    reason: str
+
+
+class ImportSummary(TypedDict):
+    """导入结果。``imported`` / ``overwritten`` 是导入后课次的快照，与 ``Job.snapshot`` 相同。"""
+
+    course: CourseView | None
+    imported: list[dict[str, Any]]
+    overwritten: list[dict[str, Any]]
+    skipped: list[SkippedSession]
+    warnings: list[str]
+
 
 _SKIP_TOP_DIRS = frozenset({"media", "audio", ".course2md"})
 _SKIP_SUFFIXES = (".wav", ".part", ".lock")

@@ -89,8 +89,8 @@ describe("Sidebar", () => {
         plugins: [router, [VueQueryPlugin, { queryClient }]],
         stubs: {
           ConfirmDialog: defineComponent({
-            template: "<span />",
             setup: (_, { expose }) => expose({ open: vi.fn().mockResolvedValue(confirm) }),
+            template: "<span />",
           }),
         },
       },

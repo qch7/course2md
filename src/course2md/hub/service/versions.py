@@ -11,16 +11,12 @@ from .common import get_job
 
 
 def _versions(manager: JobManager):
-    versions = getattr(manager, "versions", None)
-    if versions is None:
-        raise NotFound("没有版本记录")
-    return versions
+    return manager.versions
 
 
 def note_versions(manager: JobManager, job_id: str, user: User = LOCAL_USER) -> list[dict]:
     get_job(manager, job_id, user)
-    versions = getattr(manager, "versions", None)
-    return versions.list(job_id) if versions is not None else []
+    return manager.versions.list(job_id)
 
 
 def note_version_text(manager: JobManager, job_id: str, version: int, kind: str, user: User = LOCAL_USER) -> dict:

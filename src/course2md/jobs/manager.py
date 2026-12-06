@@ -61,7 +61,11 @@ class JobManager:
         builtin_worker: bool = True,
         database_url: str = "",
         mode: str = "local",
+        *,
+        background: bool = True,
     ) -> None:
+        """background 为 False 时不启动调度线程与回收站清理线程：测试与离线工具直接调用内部步骤时使用，
+        排进队列的任务不会自动执行。"""
         self.jobs: dict[str, Job] = {}
         self.courses: dict[str, CourseRecord] = {}
         self.warnings: list[str] = []
@@ -109,7 +113,8 @@ class JobManager:
             default_work_dir=default_worker_dir(),
         )
         self._worker = threading.Thread(target=self._dispatch, daemon=True)
-        self._worker.start()
+        if background:
+            self._worker.start()
         for job in list(self.jobs.values()):
             if job.options:
                 if job.status == "queued" and job.active_operation == "pipeline":
@@ -117,7 +122,8 @@ class JobManager:
                 for message in job.messages:
                     if message["role"] == "user" and message.get("status") == "queued":
                         self._queue.put((job, ChatRequest(message["id"], message["text"])))
-        self.trash.start()
+        if background:
+            self.trash.start()
 
     def locked(self) -> AbstractContextManager[bool]:
         """持有管理器级的锁，保护 ``jobs`` / ``courses`` 两张表。
@@ -144,7 +150,7 @@ class JobManager:
         return self.local_nodes.runner(self._builtin_id)
 
     def submit(self, job: Job, options: JobOptions) -> Job:
-        if getattr(self, "_closing", threading.Event()).is_set():
+        if self._closing.is_set():
             raise InvalidRequest("服务正在退出，请稍后重试")
         job.options = options
         job.run_id = uuid.uuid4().hex
@@ -223,16 +229,14 @@ class JobManager:
     def close(self) -> None:
         """暂停编排，保留未完成任务供重启后接续。"""
         self._closing.set()
-        self._queue.put(None)
-        self._worker.join(timeout=15)
+        if self._worker.is_alive():
+            self._queue.put(None)
+            self._worker.join(timeout=15)
         for thread in list(self._runners.values()):
             thread.join(timeout=5)
-        hub_links = getattr(self, "hub_links", None)
-        if hub_links is not None:
-            hub_links.close()
-        local_nodes = getattr(self, "local_nodes", None)
-        if local_nodes is not None:
-            local_nodes.close()
+        self.hub_links.close()
+        if self.local_nodes is not None:
+            self.local_nodes.close()
         if self._worker.is_alive():
             print("后台请求尚在退出，已停止课程服务。")
         for job in list(self.jobs.values()):
@@ -334,18 +338,13 @@ class JobManager:
         """运行流水线并把产物写回任务。"""
         progress = self._progress_reporter(job)
         # 阶段经任务队列交给节点执行；内置 Worker 复用已加载的转写模型。
-        task_queue = getattr(self, "queue", None)
-        executor = (
-            QueueExecutor(
-                task_queue,
-                job.id,
-                reuse=job.reuse,
-                owner_id=job.owner or None,
-                run_id=job.run_id,
-                stop_event=getattr(self, "_closing", None),
-            )
-            if task_queue
-            else None
+        executor = QueueExecutor(
+            self.queue,
+            job.id,
+            reuse=job.reuse,
+            owner_id=job.owner or None,
+            run_id=job.run_id,
+            stop_event=self._closing,
         )
         result = run_job(options, progress=progress, cancel=job.cancel, on_output=job.emit, executor=executor)
         job.result = result
@@ -373,12 +372,11 @@ class JobManager:
         self.save_job(job)
 
     def record_version(self, job: Job, label: str) -> None:
-        versions = getattr(self, "versions", None)
-        if versions is None or not job.result or not job.result.detailed_notes:
+        if not job.result or not job.result.detailed_notes:
             return
         try:
             model = job.agent_model or job.agent
-            versions.record(job.id, job.result.detailed_notes, job.result.brief_notes, label, model)
+            self.versions.record(job.id, job.result.detailed_notes, job.result.brief_notes, label, model)
         except OSError as exc:  # 版本快照失败不影响笔记本身
             job.log(f"笔记版本保存失败：{exc}")
 
@@ -439,36 +437,19 @@ class JobManager:
         detailed: Path,
         options: JobOptions,
     ) -> conversation.Reply:
-        """取得本轮回复：有任务队列时作为阶段派发给节点，否则在本进程内直接调用。
+        """取得本轮回复：作为对话阶段派发给节点执行。
 
         workspace、detailed、options 由调用方校验后传入，避免这里再判空。
         """
-        if getattr(self, "queue", None):
-            inputs = ChatInput(
-                workspace,
-                detailed,
-                request.text,
-                history,
-                list((job.out_dir / "frames").rglob("*")),
-            )
-            executor = QueueExecutor(
-                self.queue,
-                job.id,
-                owner_id=job.owner or None,
-                run_id=f"{job.run_id}:{request.id}",
-                stop_event=getattr(self, "_closing", None),
-            )
-            return executor.run(ChatStage(), StageContext(options, cancel=job.cancel, on_output=job.emit), inputs)
-        return conversation.continue_notes(
-            workspace,
-            request.text,
-            history,
-            detailed,
-            options.llm,
-            options.agent,
-            job.emit,
-            job.cancel,
+        inputs = ChatInput(workspace, detailed, request.text, history, list((job.out_dir / "frames").rglob("*")))
+        executor = QueueExecutor(
+            self.queue,
+            job.id,
+            owner_id=job.owner or None,
+            run_id=f"{job.run_id}:{request.id}",
+            stop_event=self._closing,
         )
+        return executor.run(ChatStage(), StageContext(options, cancel=job.cancel, on_output=job.emit), inputs)
 
     def _chat_failed(self, job: Job, current: MessageRecord, exc: Exception) -> None:
         with job.locked():

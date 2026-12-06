@@ -20,5 +20,10 @@ export default tseslint.config(
       "no-undef": "off",
     },
   },
+  {
+    // 测试里就地定义桩组件（路由占位、对话框替身）是常规写法，不拆成单独文件
+    files: ["**/*.test.ts"],
+    rules: { "vue/one-component-per-file": "off" },
+  },
   prettier,
 );

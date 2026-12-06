@@ -76,6 +76,7 @@ def _get(hub, target):
     return hub.transport.download(hub.task.id, "media/lecture.mp4", target)
 
 
+@pytest.mark.integration
 def test_an_interrupted_download_resumes_from_where_it_stopped(hub, tmp_path):
     hub.mid.cuts = 2
     target = tmp_path / "node" / "media" / "lecture.mp4"
@@ -91,6 +92,7 @@ def test_an_interrupted_download_resumes_from_where_it_stopped(hub, tmp_path):
     assert 0 < starts[0] < starts[1] < SIZE
 
 
+@pytest.mark.integration
 def test_a_download_that_keeps_failing_gives_up_but_keeps_the_partial_file(hub, tmp_path, monkeypatch):
     monkeypatch.setattr(worker_client, "DOWNLOAD_ATTEMPTS", 2)
     hub.mid.cuts = 99
@@ -108,6 +110,7 @@ def test_a_download_that_keeps_failing_gives_up_but_keeps_the_partial_file(hub, 
     assert [entry["range"] for entry in hub.log] == [f"bytes={have}-"]
 
 
+@pytest.mark.integration
 def test_a_stale_partial_file_from_another_version_is_discarded_and_downloaded_again(hub, tmp_path):
     target = tmp_path / "node" / "media" / "lecture.mp4"
     target.parent.mkdir(parents=True)
@@ -117,6 +120,7 @@ def test_a_stale_partial_file_from_another_version_is_discarded_and_downloaded_a
     assert [entry["range"] is not None for entry in hub.log] == [True, False]
 
 
+@pytest.mark.integration
 def test_a_partial_file_longer_than_the_hub_file_starts_over(hub, tmp_path):
     target = tmp_path / "node" / "media" / "lecture.mp4"
     target.parent.mkdir(parents=True)
@@ -125,6 +129,7 @@ def test_a_partial_file_longer_than_the_hub_file_starts_over(hub, tmp_path):
     assert target.read_bytes() == hub.video.read_bytes()
 
 
+@pytest.mark.integration
 def test_an_unchanged_file_is_not_transferred_again(hub, tmp_path):
     target = tmp_path / "node" / "media" / "lecture.mp4"
     assert _get(hub, target) is True
@@ -133,11 +138,13 @@ def test_an_unchanged_file_is_not_transferred_again(hub, tmp_path):
     assert target.stat().st_mtime_ns == mtime
 
 
+@pytest.mark.integration
 def test_a_missing_file_reports_false_without_retrying(hub, tmp_path):
     assert hub.transport.download(hub.task.id, "media/none.mp4", tmp_path / "x.mp4") is False
     assert len(hub.log) == 1
 
 
+@pytest.mark.integration
 def test_the_hub_hashes_a_file_once_not_on_every_request(hub, tmp_path, monkeypatch):
     calls = []
     real = hub_worker.file_digest
