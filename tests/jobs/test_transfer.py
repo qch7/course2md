@@ -22,6 +22,7 @@ from course2md.cli import main as cli_main
 from course2md.config import AsrConfig, LlmConfig
 from course2md.core.accounts import Accounts
 from course2md.core.crypto import FieldCipher
+from course2md.errors import InvalidRequest
 from course2md.export import anki_text
 from course2md.hub import service
 from course2md.hub.app import create_app
@@ -963,3 +964,40 @@ def test_overwrite_skips_a_session_that_started_running_during_extraction(tmp_pa
     finally:
         src_mgr.close()
         mgr.close()
+
+
+def _rerun(job: Job, manager: JobManager) -> None:
+    """模拟打包期间用户点了重新运行：同一个任务对象换了一轮运行。"""
+    job.status, job.run_id = "queued", "new-run"
+
+
+def _replace(job: Job, manager: JobManager) -> None:
+    """模拟打包期间用户为同一课次新建了任务：旧任务对象被换下，新任务写同一个目录。"""
+    with manager.locked():
+        manager.jobs.pop(job.id, None)
+
+
+@pytest.mark.parametrize("change", [_rerun, _replace])
+def test_export_fails_when_the_session_starts_processing_while_packing(tmp_path: Path, monkeypatch, change) -> None:
+    """打包要一段时间：期间课次开始了新的处理，打出的包可能新旧混杂，不能当作完整的产物交出去。"""
+    from course2md.jobs.bundle import export as export_module
+
+    root = tmp_path / "src"
+    manager = JobManager(root / ".course2md" / "workspace.sqlite3", builtin_worker=False, background=False)
+    try:
+        course, job = _seed_completed_job(manager, root)
+        real = export_module._pack_job_files
+
+        def start_processing(*args, **kwargs):
+            records = real(*args, **kwargs)
+            change(job, manager)
+            return records
+
+        monkeypatch.setattr(export_module, "_pack_job_files", start_processing)
+        target = tmp_path / "out" / "one.c2m.zip"
+        with pytest.raises(InvalidRequest, match="打包期间"):
+            export_bundle(manager, [job], target, course=course)
+        assert not target.exists()
+        assert not list(target.parent.glob(".c2m-bundle-*"))
+    finally:
+        manager.close()

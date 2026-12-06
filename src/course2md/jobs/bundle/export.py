@@ -119,15 +119,47 @@ class _PackTotals:
     size: int = 0
 
 
-def _check_exportable(jobs: list[Job]) -> None:
+@dataclass(frozen=True)
+class _JobStamp:
+    """打包开始时课次的处理状态；打包结束时再比一次，判断期间有没有开始新的处理。"""
+
+    run_id: str
+    revision: int
+    status: str
+    pending_messages: int
+    deleted_at: float | None
+
+
+def _stamp(job: Job) -> _JobStamp:
+    with job.locked():
+        return _JobStamp(job.run_id, job.revision, job.status, job.pending_messages, job.deleted_at)
+
+
+def _check_exportable(jobs: list[Job]) -> list[_JobStamp]:
+    """确认课次可以打包，并记下各课次此刻的状态。"""
     if not jobs:
         raise InvalidRequest("没有可导出或传输的课次产物")
+    stamps: list[_JobStamp] = []
     for job in jobs:
         with job.locked():
             if job.status in ACTIVE_STATUSES or job.pending_messages:
                 raise InvalidRequest(f"课次「{job.title}」正在处理中，请等待完成后再导出或传输")
             if not job.out_dir.is_dir():
                 raise InvalidRequest(f"课次「{job.title}」的输出目录不存在，无法打包")
+            stamps.append(_stamp(job))
+    return stamps
+
+
+def _check_unchanged(manager: JobManager, jobs: list[Job], stamps: list[_JobStamp]) -> None:
+    """打包期间课次被重新运行、追问、移入回收站或被同目录的新任务换下时，包里可能新旧文件混杂。
+
+    打包几百 MB 要一段时间，全程锁住课次会让重新运行、追问一直卡着；所以不加锁，打包完再核对，
+    有变化就作废这个包，让用户等处理完成后重试。
+    """
+    with manager.locked():
+        for job, stamp in zip(jobs, stamps, strict=True):
+            if manager.jobs.get(job.id) is not job or _stamp(job) != stamp:
+                raise InvalidRequest(f"课次「{job.title}」在打包期间开始了新的处理，产物可能不完整，请等它完成后重试")
 
 
 def _job_manifest_entry(job: Job, key: str) -> tuple[Path, dict[str, Any]]:
@@ -194,7 +226,11 @@ def _pack_job_files(
         rel = PurePosixPath(path.relative_to(out_dir).as_posix())
         if not _should_pack(rel):
             continue
-        payload = _portable_file_bytes(path, rel, out_dir)
+        try:
+            payload = _portable_file_bytes(path, rel, out_dir)
+        except FileNotFoundError:
+            # 扫描之后被删掉（存储页回收视频、关键帧）：包里本来就不该再有它
+            continue
         totals.files += 1
         totals.size += len(payload)
         if totals.files > MAX_BUNDLE_FILES:
@@ -278,7 +314,7 @@ def export_bundle(
     include_cache 为 True 时同时带上各阶段的输出（转写、画面、校对结果等），
     目标 Hub 导入后可以直接从中间阶段重新运行，不必重新下载与转写。
     """
-    _check_exportable(jobs)
+    stamps = _check_exportable(jobs)
 
     target_path = Path(target_path)
     target_path.parent.mkdir(parents=True, exist_ok=True)
@@ -309,6 +345,7 @@ def export_bundle(
             }
             archive.writestr("bundle.json", (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
 
+        _check_unchanged(manager, jobs, stamps)
         if Path(tmp_name).stat().st_size > MAX_BUNDLE_BYTES:
             raise InvalidRequest(f"产物包大小超过上限（{MAX_BUNDLE_BYTES // (1024 * 1024)} MB）")
         os.replace(tmp_name, target_path)
