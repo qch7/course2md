@@ -82,6 +82,18 @@ def resolve_relative(root: Path, relative: str) -> Path:
     return root.joinpath(*parts) if parts else root
 
 
+def strings(value: Any) -> Iterator[str]:
+    """payload 中出现的全部字符串。"""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, list):
+        for item in value:
+            yield from strings(item)
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from strings(item)
+
+
 def job_refs(value: Any) -> Iterator[str]:
     """payload 中出现的全部 job:// 相对路径。"""
     if isinstance(value, str):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 import uuid
+from typing import Any
 
 from ...core.accounts import LOCAL_USER, User
 from ...core.queue import PROTOCOL_CAPABILITY
@@ -94,10 +95,12 @@ def stored_sessions(manager: JobManager, body: dict, source: str, user: User, wa
 
     只有保存的课次覆盖了全部选中课次、且来源一致时才使用，否则返回空列表交由调用方重新解析。
     """
-    course = manager.courses.get(body.get("course_id") or "")
-    if not wanted or not course or not visible(user, course.get("owner")) or course.get("source") != source:
-        return []
-    stored = {item["id"]: item for item in course.get("sessions", [])}
+    # 创建任务时在管理器锁外调用：只在锁内取快照，避免读到其它请求改了一半的课程记录
+    with manager.locked():
+        course = manager.courses.get(body.get("course_id") or "")
+        if not wanted or not course or not visible(user, course.get("owner")) or course.get("source") != source:
+            return []
+        stored: dict[str, dict[str, Any]] = {item["id"]: dict(item) for item in course.get("sessions", [])}
     if not all(session_id in stored for session_id in wanted):
         return []
     return [

@@ -34,6 +34,20 @@ def test_parts_are_assembled_into_one_verified_object(store):
     assert not store.part_dir(digest).exists()  # 拼好之后暂存分块立即清掉
 
 
+def test_parts_can_be_assembled_into_a_file_outside_the_object_store(store, tmp_path):
+    digest = digest_bytes(DATA)
+    _put_all(store, digest, skip={2})
+    with pytest.raises(MissingParts):
+        store.assemble_to(digest, 3, tmp_path / "out.bin")
+    assert store.list_parts(digest) == {0: 4096, 1: 4096}  # 缺块时保留已收到的分块，供续传
+
+    store.put_part(digest, 2, io.BytesIO(PARTS[2]), digest_bytes(PARTS[2]))
+    assert store.assemble_to(digest, 3, tmp_path / "out.bin") == digest
+    assert (tmp_path / "out.bin").read_bytes() == DATA
+    assert not store.exists(digest)  # 不进对象库
+    assert not store.part_dir(digest).exists()
+
+
 def test_missing_parts_are_reported_so_the_uploader_can_resume(store):
     digest = digest_bytes(DATA)
     _put_all(store, digest, skip={1})

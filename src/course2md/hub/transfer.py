@@ -331,6 +331,41 @@ class RemoteHubClient:
             return TransferError(f"连接对端 Hub 超时（{self.hub_url}），请检查网络或服务状态", status_code=502)
         return TransferError(f"无法连接对端 Hub（{self.hub_url}）：{exc}", status_code=502)
 
+    def _send(
+        self,
+        method: str,
+        path: str,
+        *,
+        timeout: float | tuple[float, float],
+        headers: dict[str, str] | None = None,
+        params: dict[str, Any] | None = None,
+        data: Any = None,
+        json: Any = None,
+        stream: bool = False,
+    ) -> requests.Response:
+        """向对端发一个请求，拒绝重定向；网络错误原样抛出，由调用方决定是否重试。
+
+        对端地址只在保存时做过 SSRF 校验，跟随重定向就可能被带到内网地址，所以所有请求都必须经过这里。
+        """
+        response = self.session.request(
+            method,
+            f"{self.hub_url}{path}",
+            headers=self._headers(headers),
+            params=params,
+            data=data,
+            json=json,
+            timeout=timeout,
+            verify=self.verify,
+            stream=stream,
+            allow_redirects=False,
+        )
+        if response.status_code in _REDIRECT_CODES:
+            location = response.headers.get("location", "")
+            response.close()
+            hint = f"（重定向目标：{location}）" if location else ""
+            raise TransferError(f"对端 Hub 返回了重定向{hint}，请直接填写最终的 http(s) 地址", status_code=400)
+        return response
+
     def _request(
         self,
         method: str,
@@ -342,27 +377,12 @@ class RemoteHubClient:
         data: Any = None,
         stream: bool = False,
     ) -> requests.Response:
-        url = f"{self.hub_url}{path}"
         try:
-            response = self.session.request(
-                method,
-                url,
-                headers=self._headers(headers),
-                params=params,
-                data=data,
-                timeout=timeout,
-                verify=self.verify,
-                stream=stream,
-                allow_redirects=False,
+            response = self._send(
+                method, path, timeout=timeout, headers=headers, params=params, data=data, stream=stream
             )
         except requests.RequestException as exc:
             raise self._transport_error(exc) from None
-
-        if response.status_code in _REDIRECT_CODES:
-            location = response.headers.get("location", "")
-            response.close()
-            hint = f"（重定向目标：{location}）" if location else ""
-            raise TransferError(f"对端 Hub 返回了重定向{hint}，请直接填写最终的 http(s) 地址", status_code=400)
 
         if response.status_code == 401:
             detail = _error_detail(response)
@@ -518,11 +538,8 @@ class RemoteHubClient:
     def _bundle_received_parts(self, digest: str) -> dict[int, int] | None:
         """对端已收到的分块；对端没有分块接口（旧版本 Hub）时返回 None。"""
         try:
-            response = self.session.get(
-                f"{self.hub_url}/api/v1/bundles/{digest}/parts",
-                headers=self._headers(),
-                timeout=(_CONNECT_TIMEOUT, _CATALOG_TIMEOUT),
-                verify=self.verify,
+            response = self._send(
+                "GET", f"/api/v1/bundles/{digest}/parts", timeout=(_CONNECT_TIMEOUT, _CATALOG_TIMEOUT)
             )
         except requests.RequestException as exc:
             raise self._transport_error(exc) from None
@@ -534,21 +551,20 @@ class RemoteHubClient:
             raise TransferError(
                 f"查询对端已收到的分块失败：{detail}", status_code=400 if response.status_code < 500 else 502
             )
-        return {int(index): int(part_size) for index, part_size in response.json()["parts"].items()}
+        try:
+            return {int(index): int(part_size) for index, part_size in response.json()["parts"].items()}
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise TransferError("对端 Hub 返回的分块列表格式异常", status_code=502) from exc
 
     def _put_bundle_part(self, digest: str, index: int, data: bytes) -> None:
         """上传一个分块，网络中断时退避重试；其它错误（鉴权、校验失败）直接抛出。"""
-        headers = self._headers(
-            {"Content-Type": "application/octet-stream", "X-Content-SHA256": hashlib.sha256(data).hexdigest()}
-        )
-        url = f"{self.hub_url}/api/v1/bundles/{digest}/parts/{index}"
+        headers = {"Content-Type": "application/octet-stream", "X-Content-SHA256": hashlib.sha256(data).hexdigest()}
+        path = f"/api/v1/bundles/{digest}/parts/{index}"
         for attempt in range(_BUNDLE_PART_ATTEMPTS):
             try:
                 # 必须传单个数值而不是 (连接, 读取) 元组：urllib3 2.x 发送请求体时用的是连接超时，
                 # 元组里的 10 秒会变成整块 32 MB 的写入时限，上行慢一点就写入超时
-                response = self.session.put(
-                    url, data=data, headers=headers, timeout=_BUNDLE_PART_TIMEOUT, verify=self.verify
-                )
+                response = self._send("PUT", path, data=data, headers=headers, timeout=_BUNDLE_PART_TIMEOUT)
             except requests.RequestException as exc:
                 if attempt == _BUNDLE_PART_ATTEMPTS - 1:
                     raise self._transport_error(exc) from None
@@ -566,13 +582,12 @@ class RemoteHubClient:
     def _assemble_bundle(self, digest: str, count: int, conflict: str) -> dict[str, Any] | None:
         """请求对端拼接分块并导入。返回 None 表示对端提示分块不全，调用方会补传后再试一轮。"""
         try:
-            response = self.session.post(
-                f"{self.hub_url}/api/v1/bundles/{digest}/assemble",
+            response = self._send(
+                "POST",
+                f"/api/v1/bundles/{digest}/assemble",
                 params={"conflict": conflict},
                 json={"parts": count},
-                headers=self._headers(),
                 timeout=(_CONNECT_TIMEOUT, _BUNDLE_ASSEMBLE_TIMEOUT),
-                verify=self.verify,
             )
         except requests.RequestException as exc:
             raise self._transport_error(exc) from None

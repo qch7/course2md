@@ -3,6 +3,7 @@
 import os
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -14,6 +15,7 @@ from course2md.core import Database, TaskQueue
 from course2md.core.models import TaskRow
 from course2md.hub.app import create_app
 from course2md.jobs.manager import JobManager
+from course2md.stages.artifacts import MediaFile, Notes
 from course2md.stages.codec import options_to_dict
 from course2md.stages.options import JobOptions
 from course2md.storage import LocalFileStore
@@ -136,5 +138,80 @@ def test_lost_lease_during_staging_cannot_overwrite_existing_notes(tmp_path, mon
         assert response.status_code == 409
         assert target.read_text(encoding="utf-8") == "保留现有笔记"
         assert not list(root.parent.glob(".course2md-publish-*"))
+    finally:
+        manager.close()
+
+
+def _complete_as_node(tmp_path, output, inputs=None):
+    """以远程节点身份领取一个整理任务并提交 output，返回响应与任务目录。"""
+    manager = JobManager(tmp_path / "db.sqlite3", builtin_worker=False)
+    root = tmp_path / "course"
+    root.mkdir()
+    queue = manager.queue
+    worker, token = queue.create_worker_token("test")
+    task = queue.enqueue("job", "organize", {"options": {"out_dir": str(root)}, "inputs": inputs})
+    queue.claim(worker, set())
+    try:
+        client = TestClient(create_app(manager), base_url="http://127.0.0.1")
+        response = client.post(
+            f"/api/v1/worker/tasks/{task}/complete",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"output": output},
+        )
+        return response, queue.get(task)["status"]
+    finally:
+        manager.close()
+
+
+def test_node_cannot_point_outputs_at_files_outside_the_job_directory(tmp_path):
+    """节点回传的笔记路径指向 Hub 上的其它文件时必须拒绝，否则 Hub 会把它读进笔记版本。"""
+    secret = tmp_path / "secret.env"
+    secret.write_text("API_KEY=x", encoding="utf-8")
+    output = {**Notes(detailed=secret, brief=secret).to_dict(), "brief": "job://notes/b.md"}
+    response, status = _complete_as_node(tmp_path, output)
+    assert response.status_code == 400
+    assert "任务目录之外" in response.json()["error"]
+    assert status == "leased"
+
+
+def test_node_outputs_inside_the_job_directory_are_accepted(tmp_path):
+    output = {
+        **Notes(detailed=Path(), brief=Path()).to_dict(),
+        "detailed": "job://notes/a.md",
+        "brief": "job://notes/b.md",
+    }
+    response, status = _complete_as_node(tmp_path, output)
+    assert response.status_code == 200, response.text
+    assert status == "done"
+
+
+def test_node_may_hand_back_a_path_the_hub_gave_it(tmp_path):
+    """本地视频不在任务目录内，但它来自 Hub 交给节点的输入，原样带回是正常的。"""
+    video = tmp_path / "videos" / "lecture.mp4"
+    media = MediaFile(path=video, name="lecture").to_dict()
+    response, status = _complete_as_node(tmp_path, [media], inputs=[media])
+    assert response.status_code == 200, response.text
+    assert status == "done"
+
+
+def test_repeating_a_complete_that_already_took_effect_returns_the_same_result(tmp_path):
+    """节点没收到响应而重试：同一份结果按成功返回，换了内容的提交仍然拒绝。"""
+    manager = JobManager(tmp_path / "db.sqlite3", builtin_worker=False)
+    root = tmp_path / "course"
+    root.mkdir()
+    queue = manager.queue
+    worker, token = queue.create_worker_token("test")
+    task = queue.enqueue("job", "organize", {"options": {"out_dir": str(root)}, "inputs": None})
+    queue.claim(worker, set())
+    output = {**Notes(detailed=Path(), brief=Path()).to_dict(), "detailed": "job://a.md", "brief": "job://b.md"}
+    try:
+        client = TestClient(create_app(manager), base_url="http://127.0.0.1")
+        url, headers = f"/api/v1/worker/tasks/{task}/complete", {"Authorization": f"Bearer {token}"}
+        first = client.post(url, headers=headers, json={"output": output})
+        again = client.post(url, headers=headers, json={"output": output})
+        changed = client.post(url, headers=headers, json={"output": {**output, "brief": "job://c.md"}})
+        assert first.status_code == 200 and again.status_code == 200
+        assert again.json()["result"] == first.json()["result"]
+        assert changed.status_code == 409
     finally:
         manager.close()

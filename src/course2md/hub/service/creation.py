@@ -132,8 +132,14 @@ def _build_targets(
     return targets
 
 
-def create_targets(manager: JobManager, body: dict, source: str, root: Path, user: User = LOCAL_USER) -> list[dict]:
-    """把请求里的课次展开成「一个课次一个任务」的目标列表。"""
+def _resolve_targets(
+    manager: JobManager, body: dict, source: str, root: Path, user: User
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """解析来源并展开目标，返回目标与课程记录字段。
+
+    这一步可能访问课程平台，服务器上还要等节点回传（最长 ``SESSIONS_WAIT_SECONDS``），
+    因此不能在管理器锁内执行，否则期间所有任务的调度、列表和进度都会卡住。
+    """
     wanted = _wanted_session_ids(body)
     resolver, resolver_name, sessions, failure = _load_sessions(manager, body, source, user, wanted)
 
@@ -150,9 +156,21 @@ def create_targets(manager: JobManager, body: dict, source: str, root: Path, use
     }
     if not resolved["course"]:
         resolved["course"] = targets[0]["course"] or targets[0]["title"]
+    return targets, resolved
+
+
+def _attach_course(
+    manager: JobManager, body: dict, source: str, root: Path, user: User, targets: list[dict], resolved: dict
+) -> None:
     course = manager.remember_course(source, root, resolved, body.get("course_id", ""), owner=user.id)
     for target in targets:
         target["course_id"] = course["id"]
+
+
+def create_targets(manager: JobManager, body: dict, source: str, root: Path, user: User = LOCAL_USER) -> list[dict]:
+    """把请求里的课次展开成「一个课次一个任务」的目标列表。"""
+    targets, resolved = _resolve_targets(manager, body, source, root, user)
+    _attach_course(manager, body, source, root, user, targets, resolved)
     return targets
 
 
@@ -337,7 +355,19 @@ def _submit_targets(
     return {"jobs": snapshots, "id": jobs[0].id, "job": snapshots[0], "course": manager.course_snapshot(course)}
 
 
-def _create_job_locked(manager: JobManager, body: dict, user: User = LOCAL_USER) -> dict:
+@dataclass(frozen=True)
+class _Prepared:
+    """在锁外校验、解析完成的创建请求。"""
+
+    source: str
+    root: Path
+    targets: list[dict[str, Any]]
+    resolved: dict[str, Any]
+    shared: _SharedOptions
+
+
+def _prepare(manager: JobManager, body: dict, user: User) -> _Prepared:
+    """校验请求并解析来源；不持有管理器锁。"""
     ensure_ready()
     source = (body.get("source") or "").strip()
     if not source:
@@ -347,28 +377,30 @@ def _create_job_locked(manager: JobManager, body: dict, user: User = LOCAL_USER)
     restricted = server_mode(manager) and not user.is_admin
     if restricted and body.get("llm_base") and str(body["llm_base"]).strip() != llm_env.base_url:
         raise Forbidden("服务器上只能使用管理员配置的大模型接口")
-    if body.get("course_id") and body["course_id"] in manager.courses:
-        get_course(manager, body["course_id"], user)
+    with manager.locked():
+        if body.get("course_id") and body["course_id"] in manager.courses:
+            get_course(manager, body["course_id"], user)
     formats = _parse_formats(body)
     frame_interval = _parse_frame_interval(body)
     llm_base = _parse_llm_base(body, llm_env)
     asr = _build_asr(body, asr_env)
     agent = _resolve_agent(manager, body, restricted)
-
     frame_selector = resolve_frame_selector(manager, body.get("frame_selector"))
-
     views = _parse_views(body)
     until = parse_until(body.get("until"))
 
-    targets = create_targets(manager, body, source, root, user)
-    _ensure_not_running(manager, targets)
-    _require_overwrite_confirmation(body, targets)
-    _drop_finished_jobs(manager, targets)
-
+    targets, resolved = _resolve_targets(manager, body, source, root, user)
     shared = _SharedOptions(formats, views, frame_interval, frame_selector, asr, llm_env, llm_base, agent, until)
-    return _submit_targets(manager, body, user, source, targets, shared)
+    return _Prepared(source, root, targets, resolved, shared)
 
 
 def create_job(manager: JobManager, body: dict, user: User = LOCAL_USER) -> dict:
+    prepared = _prepare(manager, body, user)
+    # 锁内只做与其它请求互相影响的部分：检查正在运行的任务、登记课程、提交
     with manager.locked():
-        return _create_job_locked(manager, body, user)
+        targets = prepared.targets
+        _ensure_not_running(manager, targets)
+        _require_overwrite_confirmation(body, targets)
+        _attach_course(manager, body, prepared.source, prepared.root, user, targets, prepared.resolved)
+        _drop_finished_jobs(manager, targets)
+        return _submit_targets(manager, body, user, prepared.source, targets, prepared.shared)

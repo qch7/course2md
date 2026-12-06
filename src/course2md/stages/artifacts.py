@@ -37,6 +37,10 @@ class MediaFile:
     primary: bool = False
     meta: dict[str, str] = field(default_factory=dict)
 
+    def paths(self) -> list[Path]:
+        """产物引用的全部文件路径。"""
+        return [self.path]
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "kind": "media-file",
@@ -77,6 +81,10 @@ class Transcript:
     def primary(self) -> bool:
         return self.media.primary
 
+    def paths(self) -> list[Path]:
+        """产物引用的全部文件路径。"""
+        return self.media.paths()
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "kind": "transcript",
@@ -110,6 +118,10 @@ class FrameSet:
     frames: list[Frame] = field(default_factory=list)
     index: Path | None = None
 
+    def paths(self) -> list[Path]:
+        """产物引用的全部文件路径。"""
+        return [frame.path for frame in self.frames] + ([self.index] if self.index else [])
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "kind": "frame-set",
@@ -136,6 +148,10 @@ class TranscriptFiles:
     stem: str
     files: dict[str, Path] = field(default_factory=dict)
     meta_path: Path | None = None
+
+    def paths(self) -> list[Path]:
+        """产物引用的全部文件路径。"""
+        return [*self.files.values()] + ([self.meta_path] if self.meta_path else [])
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -164,6 +180,10 @@ class Notes:
     brief: Path
     workspace: Path | None = None
 
+    def paths(self) -> list[Path]:
+        """产物引用的全部文件路径。"""
+        return [self.detailed, self.brief] + ([self.workspace] if self.workspace else [])
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "kind": "notes",
@@ -190,6 +210,12 @@ class MediaOutput:
     files: list[MediaFile] = field(default_factory=list)
     transcripts: list[Transcript] = field(default_factory=list)
 
+    def paths(self) -> list[Path]:
+        """产物引用的全部文件路径。"""
+        return [path for item in self.files for path in item.paths()] + [
+            path for item in self.transcripts for path in item.paths()
+        ]
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "kind": "media-output",
@@ -213,6 +239,10 @@ class OrganizeInput:
 
     transcript: Transcript
     frames: list[FrameSet] = field(default_factory=list)
+
+    def paths(self) -> list[Path]:
+        """产物引用的全部文件路径。"""
+        return self.transcript.paths() + [path for item in self.frames for path in item.paths()]
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -238,6 +268,10 @@ class ChatInput:
     message: str
     history: list[dict]
     files: list[Path] = field(default_factory=list)
+
+    def paths(self) -> list[Path]:
+        """产物引用的全部文件路径。"""
+        return [self.workspace, self.detailed, *self.files]
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -267,6 +301,10 @@ class ChatOutput:
     text: str
     updated: bool
 
+    def paths(self) -> list[Path]:
+        """产物引用的全部文件路径。"""
+        return []
+
     def to_dict(self) -> dict[str, Any]:
         return {"kind": "chat-output", "version": ARTIFACT_VERSION, "text": self.text, "updated": self.updated}
 
@@ -281,6 +319,10 @@ class SessionList:
     """解析阶段在节点上列出的课次（来源解析器的 ``list_sessions`` 结果）。"""
 
     sessions: list[SessionInfo] = field(default_factory=list)
+
+    def paths(self) -> list[Path]:
+        """产物引用的全部文件路径。"""
+        return []
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -344,6 +386,18 @@ ARTIFACT_TYPES: dict[str, Any] = {
     "media-output": MediaOutput,
     "organize-input": OrganizeInput,
 }
+
+
+def output_paths(data: Any) -> list[Path]:
+    """编码后的阶段数据（产物、产物列表或 None）里引用的全部文件路径。
+
+    不认识的结构不展开：它们之后解码时本来就会被拒绝，这里只需要覆盖能变成产物的部分。
+    """
+    if isinstance(data, list):
+        return [path for item in data for path in output_paths(item)]
+    if isinstance(data, dict) and data.get("kind") in ARTIFACT_TYPES:
+        return load_artifact(data).paths()
+    return []
 
 
 def load_artifact(data: dict[str, Any]) -> Artifact:

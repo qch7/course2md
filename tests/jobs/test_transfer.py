@@ -774,18 +774,32 @@ def test_an_interrupted_bundle_push_resumes_with_only_the_missing_parts(push_env
 
 def test_parts_the_peer_lost_before_assembly_are_sent_again(push_env) -> None:
     store = push_env.mgr_b.queue.store
-    real = store.assemble
+    real = store.assemble_to
     state = {"dropped": False}
 
-    def assemble(digest, count):
+    def assemble_to(digest, count, target):
         if not state["dropped"]:  # 第一次拼接前丢一块（例如被清理）
             state["dropped"] = True
             (store.part_dir(digest) / "1").unlink()
-        return real(digest, count)
+        return real(digest, count, target)
 
-    store.assemble = assemble
+    store.assemble_to = assemble_to
     result = _push(push_env, [])
     assert state["dropped"] and len(result["imported"]) == 1
+
+
+def test_assembling_a_bundle_never_touches_an_existing_object_with_the_same_digest(push_env) -> None:
+    """对象库按内容去重，同一摘要的对象可能是别人的：只凭摘要既不能取用它，也不能把它删掉。"""
+    from fastapi.testclient import TestClient
+
+    store = push_env.mgr_b.queue.store
+    with push_env.bundle.open("rb") as handle:
+        digest = store.put_stream(handle)
+    client = TestClient(push_env.app, base_url="http://127.0.0.1")
+    response = client.post(f"/api/v1/bundles/{digest}/assemble", json={"parts": push_env.parts})
+    assert response.status_code == 409, response.text  # 没传分块：要求补传，而不是直接导入已有对象
+    assert store.exists(digest)
+    assert push_env.mgr_b.jobs == {}
 
 
 def test_a_peer_without_part_endpoints_gets_the_single_request_push(push_env) -> None:
@@ -809,14 +823,15 @@ def test_part_uploads_use_a_single_timeout_value(push_env, monkeypatch) -> None:
     """urllib3 2.x 发送请求体时用的是连接超时：传 (10, 300) 元组会让整块的写入时限只有 10 秒。"""
     import requests
 
-    real = requests.Session.put
+    real = requests.Session.request
     timeouts: list[Any] = []
 
-    def spy(self, url, **kwargs):
-        timeouts.append(kwargs.get("timeout"))
-        return real(self, url, **kwargs)
+    def spy(self, method, url, **kwargs):
+        if method == "PUT":
+            timeouts.append(kwargs.get("timeout"))
+        return real(self, method, url, **kwargs)
 
-    monkeypatch.setattr(requests.Session, "put", spy)
+    monkeypatch.setattr(requests.Session, "request", spy)
     _push(push_env, [])
     assert len(timeouts) == push_env.parts
     assert all(isinstance(value, int | float) and value >= 60 for value in timeouts)
@@ -825,10 +840,45 @@ def test_part_uploads_use_a_single_timeout_value(push_env, monkeypatch) -> None:
 def test_a_network_failure_while_uploading_a_part_is_reported_in_chinese(push_env, monkeypatch) -> None:
     import requests
 
-    def broken(self, url, **kwargs):
-        raise requests.ConnectionError("Connection aborted.", TimeoutError("The write operation timed out"))
+    real = requests.Session.request
 
-    monkeypatch.setattr(requests.Session, "put", broken)
+    def broken(self, method, url, **kwargs):
+        if method == "PUT":
+            raise requests.ConnectionError("Connection aborted.", TimeoutError("The write operation timed out"))
+        return real(self, method, url, **kwargs)
+
+    monkeypatch.setattr(requests.Session, "request", broken)
     with pytest.raises(TransferError, match="无法连接对端 Hub") as excinfo:
         _push(push_env, [])
     assert excinfo.value.status_code == 502
+
+
+@pytest.mark.parametrize("step", ["parts", "put", "assemble"])
+def test_chunked_push_refuses_redirects(tmp_path: Path, step: str) -> None:
+    """分块推送的每个请求都不能跟随重定向：对端地址只在保存时校验过，重定向可能把请求带去内网。"""
+    import io
+
+    import requests
+
+    bundle = tmp_path / "big.c2m.zip"
+    bundle.write_bytes(os.urandom(3 * CHUNK))
+    sent: list[tuple[str, str, bool]] = []
+
+    def respond(method: str, url: str, **kwargs: Any) -> requests.Response:
+        sent.append((method, url, kwargs.get("allow_redirects", True)))
+        response = requests.Response()
+        response.raw = io.BytesIO()
+        response.status_code = 200
+        response._content = b'{"parts": {}}'
+        if (step, method) in (("parts", "GET"), ("put", "PUT"), ("assemble", "POST")):
+            response.status_code = 302
+            response.headers["location"] = "http://169.254.169.254/latest"
+            response._content = b""
+        return response
+
+    session = requests.Session()
+    session.request = respond  # type: ignore[method-assign]
+    client = RemoteHubClient("https://peer.example", session=session)
+    with pytest.raises(TransferError, match="重定向"):
+        client._push_bundle_chunked(bundle, bundle.stat().st_size, "skip")
+    assert sent and all(allow is False for _method, _url, allow in sent)

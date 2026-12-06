@@ -424,6 +424,27 @@ def _run_job(deployment, **options):
     return job
 
 
+def test_a_complete_lost_on_the_way_is_retried_instead_of_failing_the_stage(deployment, monkeypatch):
+    """提交在半路丢了（代理 502、连接重置），Hub 没收到：节点退避重试，而不是把做完的阶段判为失败。"""
+    real_complete, lost = HttpTransport.complete, []
+
+    def drop_first_request(self, task_id, *args, **kwargs):
+        if not lost:
+            lost.append(task_id)
+            raise requests.ConnectionError("Connection reset by peer")
+        return real_complete(self, task_id, *args, **kwargs)
+
+    monkeypatch.setattr(HttpTransport, "complete", drop_first_request)
+    response = requests.post(
+        f"{deployment.base}/api/v1/jobs",
+        timeout=10,
+        json={"source": "fake://course/1", "agent": "none", "proofread": False, "frames": False},
+    )
+    done = _wait(deployment.base, response.json()["id"])
+    assert done["status"] == "done", done["error"]
+    assert lost
+
+
 def _wait_for_task(deployment, job_id, stage, timeout=15):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:

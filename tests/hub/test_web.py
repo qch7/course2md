@@ -488,6 +488,31 @@ def test_repeated_create_for_same_session_replaces_completed_job(web, monkeypatc
     assert web.manager.jobs[json.loads(body)["jobs"][0]["id"]].title == "编译原理 2026-11-02 13:30"
 
 
+def test_listing_sessions_does_not_hold_the_manager_lock(web, monkeypatch):
+    """解析来源可能要等节点几十秒，期间其它请求（任务列表、调度）不能被管理器锁挡住。"""
+    held = []
+
+    def probe():
+        lock = web.manager.locked()
+        acquired = lock.acquire(timeout=2)
+        held.append(not acquired)
+        if acquired:
+            lock.release()
+
+    def list_sessions(source):
+        thread = threading.Thread(target=probe)
+        thread.start()
+        thread.join()
+        return _demo_sessions()
+
+    resolver = SimpleNamespace(name="demo", list_sessions=list_sessions)
+    patch_get_resolver(monkeypatch, lambda source: resolver)
+    payload = {"source": "demo://course", "session_ids": ["2"], "agent": "none", "out_dir": str(web.output)}
+    status, headers, body = web.request("POST", "/api/v1/jobs", payload)
+    assert status == 200, body
+    assert held == [False]
+
+
 def test_running_session_rejects_duplicate_submission(web, monkeypatch):
     patch_get_resolver(monkeypatch, lambda source: _fake_resolver())
     payload = {"source": "demo://course", "session_ids": ["2"], "agent": "none", "out_dir": str(web.output)}
