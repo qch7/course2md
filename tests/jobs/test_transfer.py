@@ -1001,3 +1001,43 @@ def test_export_fails_when_the_session_starts_processing_while_packing(tmp_path:
         assert not list(target.parent.glob(".c2m-bundle-*"))
     finally:
         manager.close()
+
+
+def _rewrite_manifest(bundle: Path, edit) -> None:
+    with zipfile.ZipFile(bundle) as source:
+        members = {info.filename: source.read(info) for info in source.infolist()}
+    manifest = json.loads(members["bundle.json"].decode("utf-8"))
+    edit(manifest)
+    members["bundle.json"] = json.dumps(manifest, ensure_ascii=False).encode("utf-8")
+    with zipfile.ZipFile(bundle, "w") as target:
+        for name, data in members.items():
+            target.writestr(name, data)
+
+
+def test_malformed_course_fields_in_a_bundle_are_dropped_not_stored(tmp_path: Path) -> None:
+    """清单来自对端或用户上传，字段类型不对时按缺失处理，不能原样写进课程记录。"""
+    src_root, dst_root = tmp_path / "src", tmp_path / "dst"
+    src = JobManager(src_root / ".course2md" / "workspace.sqlite3", builtin_worker=False, background=False)
+    dst = JobManager(dst_root / ".course2md" / "workspace.sqlite3", builtin_worker=False, background=False)
+    try:
+        course, job = _seed_completed_job(src, src_root)
+        bundle = tmp_path / "one.c2m.zip"
+        export_bundle(src, [job], bundle, course=course)
+
+        def corrupt(manifest: dict[str, Any]) -> None:
+            manifest["course"]["sessions"] = [
+                {"id": "s1", "title": "第 1 讲", "views": "3", "week": True, "meta": ["不是对象"]}
+            ]
+            manifest["course"]["view_options"] = [{"id": "全景"}, {"id": 2, "label": "板书"}, "坏数据"]
+            manifest["jobs"][0]["week"] = "第三周"
+
+        _rewrite_manifest(bundle, corrupt)
+        result = import_bundle(dst, bundle, owner="local", root=dst_root)
+        record = dst.courses[result["course"]["id"]]
+        session = next(item for item in record["sessions"] if item["id"] == "s1")
+        assert (session["views"], session["week"], session["meta"]) == (None, None, {})
+        assert record["view_options"] == [{"id": 2, "label": "板书", "default": False}]
+        assert dst.jobs[result["imported"][0]["id"]].week is None
+    finally:
+        src.close()
+        dst.close()
