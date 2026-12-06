@@ -11,10 +11,10 @@ from typing import Any
 
 from ...core.accounts import LOCAL_USER, User
 from ...errors import InvalidRequest
-from ...jobs.bundle import CONFLICT_MODES, export_bundle, import_bundle
+from ...jobs.bundle import CONFLICT_MODES, ImportSummary, SkippedSession, export_bundle, import_bundle
 from ...jobs.job import Job
 from ...jobs.manager import JobManager
-from ...jobs.records import CourseRecord
+from ...jobs.records import CourseRecord, CourseView
 from ...util.text import safe_name
 from ..access import NotFound, server_mode
 from ..transfer import RemoteHubClient, TransferError, TransferPeerStore, validate_remote_hub_url
@@ -147,7 +147,7 @@ def import_bundle_file(
     conflict: str = "skip",
     out_dir: str | None = None,
     origin_label: str = "产物包",
-) -> dict[str, Any]:
+) -> ImportSummary:
 
     root = output_root(manager, user, out_dir)
     return import_bundle(
@@ -326,20 +326,20 @@ def transfer_pull(manager: JobManager, body: dict[str, Any], user: User = LOCAL_
         raise InvalidRequest("请先选择要拉取的课程或课次")
 
     out_dir = str(body.get("out_dir") or "").strip() or None
-    courses_by_id: dict[str, dict[str, Any]] = {}
+    courses_by_id: dict[str, CourseView] = {}
     imported: list[dict[str, Any]] = []
     overwritten: list[dict[str, Any]] = []
-    skipped: list[dict[str, Any]] = []
+    skipped: list[SkippedSession] = []
     warnings: list[str] = []
 
-    def _absorb(result: dict[str, Any]) -> None:
-        item_course = result.get("course")
-        if isinstance(item_course, dict) and item_course.get("id"):
-            courses_by_id[str(item_course["id"])] = item_course
-        imported.extend(result.get("imported") or [])
-        overwritten.extend(result.get("overwritten") or [])
-        skipped.extend(result.get("skipped") or [])
-        warnings.extend(result.get("warnings") or [])
+    def _absorb(result: ImportSummary) -> None:
+        item_course = result["course"]
+        if item_course is not None and item_course.get("id"):
+            courses_by_id[item_course["id"]] = item_course
+        imported.extend(result["imported"])
+        overwritten.extend(result["overwritten"])
+        skipped.extend(result["skipped"])
+        warnings.extend(result["warnings"])
 
     def _import(path: Path) -> None:
         _absorb(

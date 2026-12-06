@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from ....errors import InvalidRequest
-from ....jobs.bundle import MAX_BUNDLE_BYTES
+from ....jobs.bundle import MAX_BUNDLE_BYTES, ImportSummary
 from ... import responses as r
 from ... import service
 from ...schemas import (
@@ -101,7 +101,7 @@ async def import_bundle(
     user: CurrentUser,
     conflict: str = Query("skip", description="冲突处理：skip（跳过）、overwrite（覆盖）、copy（另存副本）"),
     out_dir: str | None = Query(None, description="本地模式可选输出根目录"),
-) -> dict[str, Any]:
+) -> ImportSummary:
     fd, tmp_name = tempfile.mkstemp(prefix="c2m-upload-", suffix=".c2m.zip")
     tmp_path = Path(tmp_name)
     total = 0
@@ -170,7 +170,7 @@ def assemble_bundle(
     user: CurrentUser,
     conflict: str = Query("skip", description="冲突处理：skip（跳过）、overwrite（覆盖）、copy（另存副本）"),
     out_dir: str | None = Query(None, description="本地模式可选输出根目录"),
-) -> dict[str, Any]:
+) -> ImportSummary:
     # 同步路由：拼接、哈希最大 512 MB 的文件在线程池里进行，不挡住事件循环上节点的心跳与续约
     manager = get_manager(request)
     store = _chunk_store(request)
