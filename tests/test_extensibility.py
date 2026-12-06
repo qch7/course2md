@@ -225,3 +225,49 @@ def test_agent_startup_is_serialized(entry_points, plugin_module, tmp_path: Path
         assert len(starts) == 2 and starts[1] - starts[0] >= 0.35
     finally:
         agent_registry.reload()
+
+
+def test_invalid_request_is_a_user_error_that_old_value_error_handlers_still_catch():
+    """用户输入错误有自己的类型：接口层据此回 400，旧的 except ValueError 仍能接住，节点上抛出也能还原。"""
+    from course2md.errors import InvalidRequest
+
+    error = InvalidRequest("参数无效")
+    assert isinstance(error, ValueError) and isinstance(error, Course2mdError)
+    assert type(rebuild_error("InvalidRequest", "参数无效")) is InvalidRequest
+
+
+def _raising(error: Exception):
+    def route() -> None:
+        raise error
+
+    return route
+
+
+def test_hub_maps_error_types_to_status_codes(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from course2md.errors import InvalidRequest
+    from course2md.hub.app import create_app
+    from course2md.hub.transfer import PeerHubError, TransferDenied, TransferError
+    from course2md.jobs.manager import JobManager
+
+    manager = JobManager(tmp_path / "db.sqlite3", builtin_worker=False)
+    try:
+        app = create_app(manager)
+        cases = {
+            "invalid": (InvalidRequest("参数无效"), 400),
+            "transfer": (TransferError("地址无效"), 400),
+            "denied": (TransferDenied("不允许"), 403),
+            # 对端鉴权失败也不能回 401：网页会以为本 Hub 登录失效而登出
+            "peer": (PeerHubError("对端鉴权失败"), 502),
+        }
+        for name, (error, _) in cases.items():
+            app.add_api_route(f"/api/v1/_raise/{name}", _raising(error))
+            app.router.routes.insert(0, app.router.routes.pop())  # 排在网页的兜底路由之前
+        client = TestClient(app, base_url="http://127.0.0.1", raise_server_exceptions=False)
+        for name, (error, status) in cases.items():
+            response = client.get(f"/api/v1/_raise/{name}")
+            assert response.status_code == status, name
+            assert response.json()["error"] == str(error)
+    finally:
+        manager.close()

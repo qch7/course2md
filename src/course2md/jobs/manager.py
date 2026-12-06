@@ -20,6 +20,7 @@ from ..config import (
 from ..core.db import Database
 from ..core.queue import TaskQueue
 from ..core.versions import NoteVersions
+from ..errors import InvalidRequest
 from ..pipeline import JobResult, run_job
 from ..refine import conversation  # 按模块引用：测试按定义处替换 continue_notes
 from ..resolvers import (
@@ -144,7 +145,7 @@ class JobManager:
 
     def submit(self, job: Job, options: JobOptions) -> Job:
         if getattr(self, "_closing", threading.Event()).is_set():
-            raise ValueError("服务正在退出，请稍后重试")
+            raise InvalidRequest("服务正在退出，请稍后重试")
         job.options = options
         job.run_id = uuid.uuid4().hex
         job.active_operation = "pipeline"
@@ -242,7 +243,7 @@ class JobManager:
             if any(message["id"] == request_id for message in job.messages):
                 return
             if not job.snapshot()["can_chat"]:
-                raise ValueError("当前课程缺少可续接的笔记上下文，请先完成整理")
+                raise InvalidRequest("当前课程缺少可续接的笔记上下文，请先完成整理")
             job.messages.append({"id": request_id, "role": "user", "text": text, "status": "queued"})
             job.pending_messages += 1
             if job.status not in ("queued", "running"):
@@ -403,9 +404,9 @@ class JobManager:
             ]
         try:
             if job.cancel.is_set():
-                raise ValueError("本轮对话已取消")
+                raise InvalidRequest("本轮对话已取消")
             if not job.result or not job.result.note_workspace or not job.result.detailed_notes or job.options is None:
-                raise ValueError("提取尚未成功，请完成课程整理后重新发送要求")
+                raise InvalidRequest("提取尚未成功，请完成课程整理后重新发送要求")
             with job.locked():
                 job.status, job.stage, job.message, job.error = "running", "对话", "正在处理你的要求", ""
                 self.save_job(job)

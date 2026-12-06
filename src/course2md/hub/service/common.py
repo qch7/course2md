@@ -9,6 +9,7 @@ from ...config import (
     default_out_dir,
 )
 from ...core.accounts import LOCAL_USER, User
+from ...errors import InvalidRequest
 from ...jobs.job import Job
 from ...jobs.manager import JobManager
 from ...jobs.records import CourseRecord
@@ -20,7 +21,7 @@ def parse_until(value: object, default: str = PIPELINE_STAGES[-1]) -> str:
     """请求里的「运行到哪个阶段为止」；留空表示跑完整条流水线。"""
     until = value or default
     if until not in PIPELINE_STAGES:
-        raise ValueError(f"until 可选 {', '.join(PIPELINE_STAGES)}")
+        raise InvalidRequest(f"until 可选 {', '.join(PIPELINE_STAGES)}")
     return str(until)
 
 

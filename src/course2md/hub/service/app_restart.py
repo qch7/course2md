@@ -12,6 +12,7 @@ from collections.abc import Callable
 from typing import Any
 
 from ...core.accounts import LOCAL_USER, User
+from ...errors import InvalidRequest
 from ...jobs.job import ACTIVE_STATUSES, ConfirmationRequired
 from ...jobs.manager import JobManager
 from ..access import Forbidden, server_mode
@@ -41,7 +42,7 @@ def restart_app(
     if not user.is_admin:
         raise Forbidden("只有管理员可以重启")
     if restart is None:
-        raise ValueError("当前运行方式不支持从网页重启，请手动重启")
+        raise InvalidRequest("当前运行方式不支持从网页重启，请手动重启")
     busy = active_work(manager)
     if any(busy.values()) and not force:
         raise ConfirmationRequired(

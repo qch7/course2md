@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from ...core.accounts import LOCAL_USER, User
+from ...errors import InvalidRequest
 from ...jobs.manager import JobManager
 from ..access import Forbidden, NotFound
 from .workers import require_queue
@@ -33,7 +34,7 @@ def _capability_list(value: Any) -> list[str] | None:
         return [item.strip() for item in value.split(",") if item.strip()]
     if isinstance(value, (list, tuple)):
         return [str(item) for item in value]
-    raise ValueError("capabilities 必须是能力名称列表")
+    raise InvalidRequest("capabilities 必须是能力名称列表")
 
 
 def create_local_node(manager: JobManager, body: dict[str, Any], user: User = LOCAL_USER) -> dict[str, Any]:

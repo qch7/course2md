@@ -14,6 +14,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
+from ....errors import InvalidRequest
 from ....jobs.bundle import MAX_BUNDLE_BYTES
 from ... import responses as r
 from ... import service
@@ -111,10 +112,10 @@ async def import_bundle(
                     continue
                 total += len(chunk)
                 if total > MAX_BUNDLE_BYTES:
-                    raise ValueError(f"产物包大小超过上限（{MAX_BUNDLE_BYTES // (1024 * 1024)} MB）")
+                    raise InvalidRequest(f"产物包大小超过上限（{MAX_BUNDLE_BYTES // (1024 * 1024)} MB）")
                 output.write(chunk)
         if total == 0:
-            raise ValueError("上传的产物包为空")
+            raise InvalidRequest("上传的产物包为空")
         return await asyncio.to_thread(
             service.import_bundle_file,
             get_manager(request),

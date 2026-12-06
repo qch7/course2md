@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from ...core.accounts import LOCAL_USER, User
 from ...core.queue import NODE_PROTOCOL, node_protocol
+from ...errors import InvalidRequest
 from ...jobs.manager import JobManager
 from ..access import NotFound
 
@@ -25,7 +26,7 @@ def _with_protocol(worker: dict) -> dict:
 def require_queue(manager: JobManager):
     queue = getattr(manager, "queue", None)
     if queue is None:
-        raise ValueError("Hub 未启用任务队列")
+        raise InvalidRequest("Hub 未启用任务队列")
     return queue
 
 

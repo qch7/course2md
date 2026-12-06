@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ...core.accounts import LOCAL_USER, User
+from ...errors import InvalidRequest
 from ...jobs.job import ACTIVE_STATUSES
 from ...jobs.manager import JobManager
 from ..access import NotFound
@@ -25,7 +26,7 @@ def note_versions(manager: JobManager, job_id: str, user: User = LOCAL_USER) -> 
 def note_version_text(manager: JobManager, job_id: str, version: int, kind: str, user: User = LOCAL_USER) -> dict:
     get_job(manager, job_id, user)
     if kind not in ("detailed", "brief"):
-        raise ValueError("kind 可选 detailed、brief")
+        raise InvalidRequest("kind 可选 detailed、brief")
     text = _versions(manager).text(job_id, version, kind)
     if text is None:
         raise NotFound("版本不存在")
@@ -36,9 +37,9 @@ def restore_note_version(manager: JobManager, job_id: str, version: int, user: U
     """把两版笔记恢复为指定版本（作为新版本保存），配图沿用当前文件。"""
     job = get_job(manager, job_id, user)
     if job.status in ACTIVE_STATUSES or job.pending_messages:
-        raise ValueError("课程正在处理，请稍后再恢复版本")
+        raise InvalidRequest("课程正在处理，请稍后再恢复版本")
     if not job.result or not job.result.detailed_notes:
-        raise ValueError("这个任务没有笔记文件")
+        raise InvalidRequest("这个任务没有笔记文件")
     versions = _versions(manager)
     detailed = versions.text(job_id, version, "detailed")
     if detailed is None:

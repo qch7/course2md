@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from ...core.accounts import LOCAL_USER, User
+from ...errors import InvalidRequest
 from ...jobs.bundle import CONFLICT_MODES, export_bundle, import_bundle
 from ...jobs.job import Job
 from ...jobs.manager import JobManager
@@ -50,7 +51,7 @@ def _export_to_temp(prefix: str, manager: JobManager, jobs: list[Job], **kwargs:
 def _conflict_mode(body: dict[str, Any]) -> str:
     conflict = str(body.get("conflict") or "skip")
     if conflict not in CONFLICT_MODES:
-        raise ValueError(f"不支持的冲突处理策略：{conflict!r}，可选 {', '.join(CONFLICT_MODES)}")
+        raise InvalidRequest(f"不支持的冲突处理策略：{conflict!r}，可选 {', '.join(CONFLICT_MODES)}")
     return conflict
 
 
@@ -83,7 +84,7 @@ def _resolve_remote_target(manager: JobManager, body: dict[str, Any], user: User
         peer_name = peer.name or peer.hub_url
 
     if not raw_url:
-        raise TransferError("请先填写或选择一个对端 Hub 地址", status_code=400)
+        raise TransferError("请先填写或选择一个对端 Hub 地址")
 
     hub_url = validate_remote_hub_url(
         raw_url,
@@ -131,7 +132,7 @@ def export_course_bundle_file(
     else:
         selected = [job for job in owned_jobs if job.transferable()]
     if not selected:
-        raise ValueError("该课程目前没有可导出或传输的已完成课次")
+        raise InvalidRequest("该课程目前没有可导出或传输的已完成课次")
     selected.sort(key=lambda item: item.started_at)
 
     tmp_path = _export_to_temp("c2m-course-bundle-", manager, selected, course=course, include_cache=include_cache)
@@ -232,7 +233,7 @@ def _collect_push_groups(
         for jid in dict.fromkeys(str(item).strip() for item in raw_job_ids if str(item).strip()):
             job = get_job(manager, jid, user)
             if course_id and job.course_id != course_id:
-                raise ValueError(f"课次「{job.title}」不属于指定课程")
+                raise InvalidRequest(f"课次「{job.title}」不属于指定课程")
             by_course.setdefault(job.course_id or f"standalone:{job.id}", []).append(job)
         for key, jobs in by_course.items():
             course = manager.courses.get(key) if not key.startswith("standalone:") else None
@@ -248,11 +249,11 @@ def _collect_push_groups(
                 if job.course_id == course["id"] and visible(user, job.owner) and job.transferable()
             ]
         if not jobs:
-            raise ValueError("该课程没有可推送的已完成课次")
+            raise InvalidRequest("该课程没有可推送的已完成课次")
         jobs.sort(key=lambda item: item.started_at)
         groups.append((course, jobs))
     else:
-        raise ValueError("请先选择要推送的课程或课次")
+        raise InvalidRequest("请先选择要推送的课程或课次")
     return groups
 
 
@@ -323,7 +324,7 @@ def transfer_pull(manager: JobManager, body: dict[str, Any], user: User = LOCAL_
         else []
     )
     if not course_id and not job_ids:
-        raise ValueError("请先选择要拉取的课程或课次")
+        raise InvalidRequest("请先选择要拉取的课程或课次")
 
     out_dir = str(body.get("out_dir") or "").strip() or None
     courses_by_id: dict[str, dict[str, Any]] = {}

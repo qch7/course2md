@@ -22,6 +22,7 @@ from ...config import (
     find_model,
 )
 from ...core.accounts import LOCAL_USER, User
+from ...errors import InvalidRequest
 from ...jobs.manager import JobManager
 from ...resolvers import (
     available,
@@ -126,9 +127,9 @@ def resolve_frame_selector(manager: JobManager, requested: object) -> str:
     if requested is None or requested == "":
         return default_frame_selector()
     if not isinstance(requested, str) or not NAME_PATTERN.fullmatch(requested):
-        raise ValueError("画面筛选策略名称无效")
+        raise InvalidRequest("画面筛选策略名称无效")
     # 服务器上策略插件可以只装在计算节点，由 frame-selector:<名称> 能力派发；本地应用要求本机已安装
     if not server_mode(manager) and requested not in {info.name for info in available()}:
         names = "、".join(info.name for info in available())
-        raise ValueError(f"未安装画面筛选策略「{requested}」，可选 {names}")
+        raise InvalidRequest(f"未安装画面筛选策略「{requested}」，可选 {names}")
     return requested

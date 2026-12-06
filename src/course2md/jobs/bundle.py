@@ -26,6 +26,7 @@ from typing import Any, cast
 from .. import __version__
 from ..agents import AgentConfig
 from ..config import LlmConfig
+from ..errors import InvalidRequest
 from ..pipeline import JobResult
 from ..resolvers import public_source
 from ..stages.codec import options_from_dict, options_to_dict
@@ -180,13 +181,13 @@ class _PackTotals:
 
 def _check_exportable(jobs: list[Job]) -> None:
     if not jobs:
-        raise ValueError("没有可导出或传输的课次产物")
+        raise InvalidRequest("没有可导出或传输的课次产物")
     for job in jobs:
         with job.locked():
             if job.status in ACTIVE_STATUSES or job.pending_messages:
-                raise ValueError(f"课次「{job.title}」正在处理中，请等待完成后再导出或传输")
+                raise InvalidRequest(f"课次「{job.title}」正在处理中，请等待完成后再导出或传输")
             if not job.out_dir.is_dir():
-                raise ValueError(f"课次「{job.title}」的输出目录不存在，无法打包")
+                raise InvalidRequest(f"课次「{job.title}」的输出目录不存在，无法打包")
 
 
 def _job_manifest_entry(job: Job, key: str) -> tuple[Path, dict[str, Any]]:
@@ -257,9 +258,9 @@ def _pack_job_files(
         totals.files += 1
         totals.size += len(payload)
         if totals.files > MAX_BUNDLE_FILES:
-            raise ValueError(f"产物包文件数量超过上限（{MAX_BUNDLE_FILES}）")
+            raise InvalidRequest(f"产物包文件数量超过上限（{MAX_BUNDLE_FILES}）")
         if totals.size > MAX_UNCOMPRESSED_BYTES:
-            raise ValueError("产物包内容总大小超过上限（1 GB）")
+            raise InvalidRequest("产物包内容总大小超过上限（1 GB）")
         arcname = f"jobs/{key}/files/{rel.as_posix()}"
         archive.writestr(arcname, payload)
         file_records.append(
@@ -270,7 +271,7 @@ def _pack_job_files(
             }
         )
     if not file_records:
-        raise ValueError(f"课次「{job.title}」没有可打包的产物文件")
+        raise InvalidRequest(f"课次「{job.title}」没有可打包的产物文件")
     return file_records
 
 
@@ -310,7 +311,7 @@ def _pack_stage_cache(
         totals.files += 1
         totals.size += len(payload)
         if totals.files > MAX_BUNDLE_FILES or totals.size > MAX_UNCOMPRESSED_BYTES:
-            raise ValueError("产物包内容超过上限，请取消「带上阶段缓存」后重试")
+            raise InvalidRequest("产物包内容超过上限，请取消「带上阶段缓存」后重试")
         arcname = f"jobs/{key}/stages/{meta['stage']}.json"
         archive.writestr(arcname, payload)
         stage_entries.append(
@@ -371,7 +372,7 @@ def export_bundle(
             archive.writestr("bundle.json", (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
 
         if Path(tmp_name).stat().st_size > MAX_BUNDLE_BYTES:
-            raise ValueError(f"产物包大小超过上限（{MAX_BUNDLE_BYTES // (1024 * 1024)} MB）")
+            raise InvalidRequest(f"产物包大小超过上限（{MAX_BUNDLE_BYTES // (1024 * 1024)} MB）")
         os.replace(tmp_name, target_path)
     finally:
         if Path(tmp_name).exists():
@@ -388,13 +389,13 @@ def export_bundle(
 def _check_archive_entry(info: zipfile.ZipInfo) -> None:
     name = info.filename
     if not name or name.startswith("/") or "\\" in name or ":" in name:
-        raise ValueError(f"产物包包含非法路径：{name!r}")
+        raise InvalidRequest(f"产物包包含非法路径：{name!r}")
     parts = PurePosixPath(name).parts
     if any(part in ("..", "") for part in parts):
-        raise ValueError(f"产物包包含越界路径：{name!r}")
+        raise InvalidRequest(f"产物包包含越界路径：{name!r}")
     mode = (info.external_attr >> 16) & 0o170000
     if mode == stat.S_IFLNK:
-        raise ValueError(f"产物包不允许包含符号链接：{name!r}")
+        raise InvalidRequest(f"产物包不允许包含符号链接：{name!r}")
 
 
 def _read_zip_member(
@@ -415,9 +416,9 @@ def _read_zip_member(
             size += len(block)
             budget[0] -= len(block)
             if limit is not None and size > limit:
-                raise ValueError(f"产物包成员过大：{name}")
+                raise InvalidRequest(f"产物包成员过大：{name}")
             if budget[0] < 0:
-                raise ValueError("产物包解压总大小超过安全上限（1 GB）")
+                raise InvalidRequest("产物包解压总大小超过安全上限（1 GB）")
             chunks.append(block)
     return b"".join(chunks)
 
@@ -516,10 +517,10 @@ def _allocate_copy_dir(manager: JobManager, parent: Path, base_name: str, root: 
     for index in range(2, 1000):
         candidate = (parent / f"{base_name}-{index}").resolve()
         if not candidate.is_relative_to(root):
-            raise ValueError("生成的副本目录超出输出根目录")
+            raise InvalidRequest("生成的副本目录超出输出根目录")
         if not candidate.exists() and candidate not in occupied:
             return candidate
-    raise ValueError("无法为副本分配唯一目录名")
+    raise InvalidRequest("无法为副本分配唯一目录名")
 
 
 def _rename_dir(src: Path, dst: Path) -> None:
@@ -548,11 +549,11 @@ def _extract_member(
     rel = info.filename[len(prefix) :]
     dest = resolve_relative(staging, rel)
     if not dest.resolve().is_relative_to(staging.resolve()):
-        raise ValueError(f"非法的任务内路径：{rel!r}")
+        raise InvalidRequest(f"非法的任务内路径：{rel!r}")
     raw = _read_zip_member(archive, info.filename, budget)
     expected = expected_hashes.get(rel)
     if expected and hashlib.sha256(raw).hexdigest() != expected:
-        raise ValueError(f"产物包文件校验失败（内容可能已损坏）：{rel}")
+        raise InvalidRequest(f"产物包文件校验失败（内容可能已损坏）：{rel}")
     if rel == "job.json":
         try:
             manifest_data = json.loads(raw.decode("utf-8"))
@@ -575,7 +576,7 @@ def _install_staged(staging: Path, target_dir: Path, *, replace_existing: bool) 
     try:
         if target_dir.exists():
             if not replace_existing:
-                raise ValueError(f"目标目录已存在：{target_dir}")
+                raise InvalidRequest(f"目标目录已存在：{target_dir}")
             backup = target_dir.with_name(f".c2m-backup-{uuid.uuid4().hex[:8]}")
             _rename_dir(target_dir, backup)
         _rename_dir(staging, target_dir)
@@ -605,7 +606,7 @@ def _stage_job_files(
     }
     members = [info for info in archive.infolist() if not info.is_dir() and info.filename.startswith(prefix)]
     if not members:
-        raise ValueError(f"产物包中缺少课次文件（{key}）")
+        raise InvalidRequest(f"产物包中缺少课次文件（{key}）")
 
     target_dir.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(dir=target_dir.parent, prefix=".c2m-import-"))
@@ -615,7 +616,7 @@ def _stage_job_files(
             seen_rels.add(_extract_member(archive, info, prefix, staging, target_dir, expected_hashes, budget))
         missing = set(expected_hashes) - seen_rels
         if missing:
-            raise ValueError(f"产物包缺少清单声明的文件：{sorted(missing)[0]}")
+            raise InvalidRequest(f"产物包缺少清单声明的文件：{sorted(missing)[0]}")
         return staging
     except BaseException:
         if staging.exists():
@@ -640,15 +641,15 @@ def _read_stage_cache(
             continue
         member = str(meta.get("file") or "")
         if not member.startswith(prefix) or member not in names:
-            raise ValueError(f"产物包缺少清单声明的阶段缓存：{member or meta.get('stage')}")
+            raise InvalidRequest(f"产物包缺少清单声明的阶段缓存：{member or meta.get('stage')}")
         payload = _read_zip_member(archive, member, budget, limit=MAX_MANIFEST_BYTES)
         expected = str(meta.get("sha256") or "")
         if expected and hashlib.sha256(payload).hexdigest() != expected:
-            raise ValueError(f"产物包阶段缓存校验失败（内容可能已损坏）：{member}")
+            raise InvalidRequest(f"产物包阶段缓存校验失败（内容可能已损坏）：{member}")
         try:
             items.append((meta, json.loads(payload.decode("utf-8"))))
         except (UnicodeDecodeError, ValueError) as exc:
-            raise ValueError(f"产物包阶段缓存无法解析：{member}") from exc
+            raise InvalidRequest(f"产物包阶段缓存无法解析：{member}") from exc
     return items
 
 
@@ -782,45 +783,45 @@ class _ImportTarget:
 
 def _check_bundle_file(bundle_path: Path) -> None:
     if not bundle_path.is_file():
-        raise ValueError("产物包文件不存在")
+        raise InvalidRequest("产物包文件不存在")
     if bundle_path.stat().st_size > MAX_BUNDLE_BYTES:
-        raise ValueError(f"产物包大小超过上限（{MAX_BUNDLE_BYTES // (1024 * 1024)} MB）")
+        raise InvalidRequest(f"产物包大小超过上限（{MAX_BUNDLE_BYTES // (1024 * 1024)} MB）")
 
 
 def _open_bundle(bundle_path: Path) -> zipfile.ZipFile:
     try:
         return zipfile.ZipFile(bundle_path, "r")
     except zipfile.BadZipFile as exc:
-        raise ValueError("上传的文件不是有效的 course2md 产物包（ZIP 格式无效）") from exc
+        raise InvalidRequest("上传的文件不是有效的 course2md 产物包（ZIP 格式无效）") from exc
 
 
 def _read_manifest(archive: zipfile.ZipFile, budget: list[int]) -> tuple[set[str], list[Any], dict[str, Any]]:
     """校验归档的条目数、路径与总大小并解析清单，返回（成员名集合，课次清单，课程清单）。"""
     infos = archive.infolist()
     if len(infos) > MAX_BUNDLE_FILES + 50:
-        raise ValueError("产物包内文件数超过安全上限")
+        raise InvalidRequest("产物包内文件数超过安全上限")
     declared_total = 0
     for info in infos:
         _check_archive_entry(info)
         declared_total += info.file_size
         if declared_total > MAX_UNCOMPRESSED_BYTES:
-            raise ValueError("产物包解压总大小超过安全上限（1 GB）")
+            raise InvalidRequest("产物包解压总大小超过安全上限（1 GB）")
     names = {info.filename for info in infos}
     if "bundle.json" not in names:
-        raise ValueError("产物包缺少 bundle.json 清单，不是有效的 course2md 产物包")
+        raise InvalidRequest("产物包缺少 bundle.json 清单，不是有效的 course2md 产物包")
     try:
         manifest = json.loads(
             _read_zip_member(archive, "bundle.json", budget, limit=MAX_MANIFEST_BYTES).decode("utf-8")
         )
     except (UnicodeDecodeError, ValueError) as exc:
-        raise ValueError("产物包清单 bundle.json 无法解析") from exc
+        raise InvalidRequest("产物包清单 bundle.json 无法解析") from exc
     if not isinstance(manifest, dict) or manifest.get("format") != BUNDLE_FORMAT:
-        raise ValueError("不支持的产物包格式")
+        raise InvalidRequest("不支持的产物包格式")
     if manifest.get("version") != BUNDLE_VERSION:
-        raise ValueError(f"不支持的产物包版本：{manifest.get('version')!r}（当前仅支持 {BUNDLE_VERSION}）")
+        raise InvalidRequest(f"不支持的产物包版本：{manifest.get('version')!r}（当前仅支持 {BUNDLE_VERSION}）")
     raw_jobs = manifest.get("jobs")
     if not isinstance(raw_jobs, list) or not raw_jobs:
-        raise ValueError("产物包中没有可导入的课次")
+        raise InvalidRequest("产物包中没有可导入的课次")
     raw_course = manifest.get("course")
     course_meta: dict[str, Any] = raw_course if isinstance(raw_course, dict) else {}
     return names, raw_jobs, course_meta
@@ -837,7 +838,7 @@ def _plan_target(
     course_dir = safe_name(job_course or ctx.course.get("title") or "未分类", "未分类")
     target_dir = (ctx.root / course_dir / folder_name).resolve()
     if not target_dir.is_relative_to(ctx.root):
-        raise ValueError("目标课次路径超出输出根目录")
+        raise InvalidRequest("目标课次路径超出输出根目录")
 
     existing = _find_conflicting_job(ctx.manager, ctx.owner, ctx.course["id"], session_id, target_dir)
     dir_non_empty = target_dir.is_dir() and any(target_dir.iterdir())
@@ -1010,7 +1011,7 @@ def _install_entry(
 def _import_entry(ctx: _ImportContext, entry: Any) -> None:
     """导入清单中的一个课次，结果记入 ``ctx.report``。"""
     if not isinstance(entry, dict) or not entry.get("key"):
-        raise ValueError("产物包课次清单格式无效")
+        raise InvalidRequest("产物包课次清单格式无效")
     key = str(entry["key"])
     title = str(entry.get("title") or "未命名课次")
     job_course = str(entry.get("course") or ctx.course.get("course") or ctx.course.get("title") or "")
@@ -1079,7 +1080,7 @@ def import_bundle(
 ) -> dict[str, Any]:
     """校验并导入 .c2m.zip 课程产物包到目标 Hub。"""
     if conflict not in CONFLICT_MODES:
-        raise ValueError(f"不支持的冲突处理策略：{conflict!r}，可选 {', '.join(CONFLICT_MODES)}")
+        raise InvalidRequest(f"不支持的冲突处理策略：{conflict!r}，可选 {', '.join(CONFLICT_MODES)}")
     bundle_path = Path(bundle_path)
     _check_bundle_file(bundle_path)
 

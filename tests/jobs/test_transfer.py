@@ -25,7 +25,13 @@ from course2md.core.crypto import FieldCipher
 from course2md.export import anki_text
 from course2md.hub import service
 from course2md.hub.app import create_app
-from course2md.hub.transfer import RemoteHubClient, TransferError, TransferPeerStore, validate_remote_hub_url
+from course2md.hub.transfer import (
+    PeerHubError,
+    RemoteHubClient,
+    TransferError,
+    TransferPeerStore,
+    validate_remote_hub_url,
+)
 from course2md.jobs.bundle import BUNDLE_FORMAT, BUNDLE_VERSION, export_bundle, import_bundle
 from course2md.jobs.job import Job, collect_files
 from course2md.jobs.manager import JobManager
@@ -518,7 +524,8 @@ def test_hub_to_hub_live_push_pull_and_cli(tmp_path: Path, monkeypatch: pytest.M
 
             # 2. 鉴权失败返回清晰中文错误
             bad_auth = client_a.post("/api/v1/transfer/remote", json={"hub_url": hub_b.url, "token": "wrong-token"})
-            assert bad_auth.status_code == 401
+            # 对端鉴权失败不能回 401：网页把 401 当作本 Hub 登录失效，会把用户登出
+            assert bad_auth.status_code == 502
             assert "令牌" in bad_auth.json()["error"] or "登录" in bad_auth.json()["error"]
 
             # 3. Hub A 推送课程到 Hub B
@@ -850,7 +857,7 @@ def test_a_network_failure_while_uploading_a_part_is_reported_in_chinese(push_en
     monkeypatch.setattr(requests.Session, "request", broken)
     with pytest.raises(TransferError, match="无法连接对端 Hub") as excinfo:
         _push(push_env, [])
-    assert excinfo.value.status_code == 502
+    assert isinstance(excinfo.value, PeerHubError)
 
 
 @pytest.mark.parametrize("step", ["parts", "put", "assemble"])

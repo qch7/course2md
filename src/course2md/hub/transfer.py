@@ -41,11 +41,21 @@ _BUNDLE_ASSEMBLE_TIMEOUT = 600.0  # 对端拼接并校验整个文件，几百 M
 
 
 class TransferError(Course2mdError):
-    """Hub 间传输失败（网络、鉴权、协议或安全边界错误）。"""
+    """Hub 间传输的请求本身无法执行：地址、参数或安全边界不允许。
 
-    def __init__(self, message: str, *, status_code: int = 400) -> None:
-        super().__init__(message)
-        self.status_code = status_code
+    按原因分成子类，由接口层决定 HTTP 状态码，业务层不携带 HTTP 概念。
+    """
+
+
+class TransferDenied(TransferError):
+    """本 Hub 的策略不允许当前用户发起这次互传（例如服务器形态下普通用户访问内网地址）。"""
+
+
+class PeerHubError(TransferError):
+    """对端 Hub 不可达、拒绝了请求或返回了异常数据。
+
+    对端的 401/403/404 不能原样回给浏览器：网页把 401 当作本 Hub 登录失效，会直接退出登录。
+    """
 
 
 def _origin_key(url: str) -> tuple[str, str, int]:
@@ -64,12 +74,11 @@ def _check_ip(
     if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
         address = address.ipv4_mapped
     if address.is_link_local or address.is_unspecified or address.is_multicast:
-        raise TransferError(f"出于安全限制，不允许向该地址发起互传（{address}）", status_code=400)
+        raise TransferError(f"出于安全限制，不允许向该地址发起互传（{address}）")
     if not allow_private and (address.is_loopback or address.is_private or address.is_reserved):
-        raise TransferError(
+        raise TransferDenied(
             f"服务器形态下普通用户不能向内网或本机地址发起互传（{address}）；"
             "如需允许，请联系管理员开启 COURSE2MD_ALLOW_PRIVATE_TRANSFER=1",
-            status_code=403,
         )
 
 
@@ -79,7 +88,7 @@ def _reject_self_target(hub_url: str, local_origins: set[str]) -> None:
     for local in local_origins:
         try:
             if _origin_key(normalize_hub_url(local)) == target_origin:
-                raise TransferError("不能以当前 Hub 自身作为对端传输目标", status_code=400)
+                raise TransferError("不能以当前 Hub 自身作为对端传输目标")
         except ValueError:
             continue
 
@@ -89,9 +98,9 @@ def _check_resolved_host(host: str, port: int, *, allow_private: bool) -> None:
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except OSError as exc:
-        raise TransferError(f"无法解析对端 Hub 地址（{host}）：{exc}", status_code=400) from None
+        raise TransferError(f"无法解析对端 Hub 地址（{host}）：{exc}") from None
     if not infos:
-        raise TransferError(f"无法解析对端 Hub 地址（{host}）", status_code=400) from None
+        raise TransferError(f"无法解析对端 Hub 地址（{host}）") from None
     for info in infos:
         sockaddr = info[4]
         if not sockaddr:
@@ -129,7 +138,7 @@ def validate_remote_hub_url(
     try:
         hub_url = normalize_hub_url(raw_url)
     except ValueError as exc:
-        raise TransferError(str(exc), status_code=400) from None
+        raise TransferError(str(exc)) from None
 
     if local_origins:
         _reject_self_target(hub_url, local_origins)
@@ -325,10 +334,10 @@ class RemoteHubClient:
     def _transport_error(self, exc: requests.RequestException) -> TransferError:
         """把网络层异常转成带中文说明的 TransferError，避免界面上直接露出 requests 的原始英文报错。"""
         if isinstance(exc, requests.exceptions.SSLError):
-            return TransferError(f"对端 Hub 的 {TLS_HINT}（{exc}）", status_code=502)
+            return PeerHubError(f"对端 Hub 的 {TLS_HINT}（{exc}）")
         if isinstance(exc, requests.exceptions.Timeout):
-            return TransferError(f"连接对端 Hub 超时（{self.hub_url}），请检查网络或服务状态", status_code=502)
-        return TransferError(f"无法连接对端 Hub（{self.hub_url}）：{exc}", status_code=502)
+            return PeerHubError(f"连接对端 Hub 超时（{self.hub_url}），请检查网络或服务状态")
+        return PeerHubError(f"无法连接对端 Hub（{self.hub_url}）：{exc}")
 
     def _send(
         self,
@@ -362,7 +371,7 @@ class RemoteHubClient:
             location = response.headers.get("location", "")
             response.close()
             hint = f"（重定向目标：{location}）" if location else ""
-            raise TransferError(f"对端 Hub 返回了重定向{hint}，请直接填写最终的 http(s) 地址", status_code=400)
+            raise TransferError(f"对端 Hub 返回了重定向{hint}，请直接填写最终的 http(s) 地址")
         return response
 
     def _request(
@@ -386,30 +395,26 @@ class RemoteHubClient:
         if response.status_code == 401:
             detail = _error_detail(response)
             response.close()
-            raise TransferError(
+            raise PeerHubError(
                 detail or "对端 Hub 鉴权失败，请填写有效的 API 令牌（在对端「账号」页生成）",
-                status_code=401,
             )
         if response.status_code == 403:
             detail = _error_detail(response)
             response.close()
-            raise TransferError(
+            raise PeerHubError(
                 f"对端 Hub 拒绝了请求：{detail or '请检查权限或对端 COURSE2MD_ALLOWED_HOSTS 配置'}",
-                status_code=403,
             )
         if response.status_code == 404:
             detail = _error_detail(response)
             response.close()
-            raise TransferError(
+            raise PeerHubError(
                 detail or "对端 Hub 未找到对应资源，或对端版本过旧尚未支持课程互传接口",
-                status_code=404,
             )
         if response.status_code >= 400:
             detail = _error_detail(response)
             response.close()
-            raise TransferError(
+            raise PeerHubError(
                 detail or f"对端 Hub 返回错误（HTTP {response.status_code}）",
-                status_code=400 if response.status_code < 500 else 502,
             )
         return response
 
@@ -419,7 +424,7 @@ class RemoteHubClient:
         try:
             auth_status = status_resp.json()
         except ValueError as exc:
-            raise TransferError("对端地址不是有效的 course2md Hub 接口", status_code=502) from exc
+            raise PeerHubError("对端地址不是有效的 course2md Hub 接口") from exc
         mode = str(auth_status.get("mode") or "local")
 
         courses_resp = self._request("GET", "/api/v1/courses", timeout=(_CONNECT_TIMEOUT, _CATALOG_TIMEOUT))
@@ -428,7 +433,7 @@ class RemoteHubClient:
             raw_courses = list((courses_resp.json() or {}).get("courses") or [])
             raw_jobs = list((jobs_resp.json() or {}).get("jobs") or [])
         except ValueError as exc:
-            raise TransferError("对端 Hub 返回的数据格式异常", status_code=502) from exc
+            raise PeerHubError("对端 Hub 返回的数据格式异常") from exc
 
         groups: dict[str, dict[str, Any]] = {}
         for item in raw_courses:
@@ -497,7 +502,7 @@ class RemoteHubClient:
         （``/bundles/{digest}/parts`` 返回 404），退回整文件一次性 POST。
         """
         if conflict not in CONFLICT_MODES:
-            raise TransferError(f"不支持的冲突策略：{conflict!r}", status_code=400)
+            raise TransferError(f"不支持的冲突策略：{conflict!r}")
         size = bundle_path.stat().st_size
         if size > _BUNDLE_CHUNK_BYTES:
             chunked = self._push_bundle_chunked(bundle_path, size, conflict)
@@ -532,7 +537,7 @@ class RemoteHubClient:
         except ChunkedUploadUnsupported:
             return None
         except ChunkedUploadStalled as exc:
-            raise TransferError(str(exc), status_code=502) from exc
+            raise PeerHubError(str(exc)) from exc
 
     def _bundle_received_parts(self, digest: str) -> dict[int, int] | None:
         """对端已收到的分块；对端没有分块接口（旧版本 Hub）时返回 None。"""
@@ -547,13 +552,13 @@ class RemoteHubClient:
         if response.status_code >= 400:
             detail = _error_detail(response)
             response.close()
-            raise TransferError(
-                f"查询对端已收到的分块失败：{detail}", status_code=400 if response.status_code < 500 else 502
+            raise PeerHubError(
+                f"查询对端已收到的分块失败：{detail}",
             )
         try:
             return {int(index): int(part_size) for index, part_size in response.json()["parts"].items()}
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
-            raise TransferError("对端 Hub 返回的分块列表格式异常", status_code=502) from exc
+            raise PeerHubError("对端 Hub 返回的分块列表格式异常") from exc
 
     def _put_bundle_part(self, digest: str, index: int, data: bytes) -> None:
         """上传一个分块，网络中断时退避重试；其它错误（鉴权、校验失败）直接抛出。"""
@@ -573,9 +578,8 @@ class RemoteHubClient:
                 return
             detail = _error_detail(response)
             response.close()
-            raise TransferError(
+            raise PeerHubError(
                 f"上传分块失败（HTTP {response.status_code}）：{detail}",
-                status_code=400 if response.status_code < 500 else 502,
             )
 
     def _assemble_bundle(self, digest: str, count: int, conflict: str) -> dict[str, Any] | None:
@@ -595,9 +599,8 @@ class RemoteHubClient:
         if response.status_code >= 400:
             detail = _error_detail(response)
             response.close()
-            raise TransferError(
+            raise PeerHubError(
                 f"拼接产物包失败（HTTP {response.status_code}）：{detail}",
-                status_code=400 if response.status_code < 500 else 502,
             )
         return _parse_bundle_payload(response)
 
@@ -614,7 +617,6 @@ class RemoteHubClient:
                 if content_length.isdecimal() and int(content_length) > MAX_BUNDLE_BYTES:
                     raise TransferError(
                         f"对端产物包超过大小上限（{MAX_BUNDLE_BYTES // (1024 * 1024)} MB）",
-                        status_code=400,
                     )
                 fd_open = False
                 with os.fdopen(fd, "wb") as output:
@@ -625,11 +627,10 @@ class RemoteHubClient:
                         if total > MAX_BUNDLE_BYTES:
                             raise TransferError(
                                 f"对端产物包超过大小上限（{MAX_BUNDLE_BYTES // (1024 * 1024)} MB）",
-                                status_code=400,
                             )
                         output.write(chunk)
             if total == 0:
-                raise TransferError("对端 Hub 返回了空的产物包", status_code=502)
+                raise PeerHubError("对端 Hub 返回了空的产物包")
             os.replace(tmp_name, target_path)
             return target_path
         except BaseException:
@@ -668,9 +669,9 @@ def _parse_bundle_payload(response: requests.Response) -> dict[str, Any]:
     try:
         payload = response.json()
     except ValueError as exc:
-        raise TransferError("对端 Hub 返回的导入结果不是有效的 JSON", status_code=502) from exc
+        raise PeerHubError("对端 Hub 返回的导入结果不是有效的 JSON") from exc
     if not isinstance(payload, dict):
-        raise TransferError("对端 Hub 返回的导入结果格式异常", status_code=502)
+        raise PeerHubError("对端 Hub 返回的导入结果格式异常")
     return payload
 
 
