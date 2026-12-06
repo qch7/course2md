@@ -93,5 +93,36 @@ def test_decode_reports_a_file_without_audio_frames(tmp_path):
         handle.setnchannels(1)
         handle.setsampwidth(2)
         handle.setframerate(audio.SAMPLE_RATE)
-    with pytest.raises(ValueError, match="解码不到音频帧"):
+    with pytest.raises(audio.AudioError, match="音轨是空的"):
         audio.decode(path)
+
+
+def test_a_damaged_file_is_reported_as_an_audio_error(tmp_path):
+    pytest.importorskip("av")
+    path = tmp_path / "lecture.mp4"
+    path.write_bytes(b"not a video" * 100)  # 下载中断、改错扩展名的文件
+    with pytest.raises(audio.AudioError, match=r"lecture\.mp4.*重新运行"):
+        audio.decode(path)
+
+
+def test_a_video_without_sound_is_reported_as_an_audio_error(tmp_path):
+    av = pytest.importorskip("av")
+    path = tmp_path / "silent.mp4"
+    with av.open(str(path), "w") as container:
+        stream = container.add_stream("mpeg4", rate=5)
+        stream.width, stream.height, stream.pix_fmt = 32, 32, "yuv420p"
+        for _ in range(3):
+            frame = av.VideoFrame.from_ndarray(np.zeros((32, 32, 3), dtype=np.uint8), format="rgb24")
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+    with pytest.raises(audio.AudioError, match="没有音轨"):
+        audio.decode(path)
+
+
+def test_audio_errors_survive_the_trip_from_a_node_to_the_hub():
+    from course2md.errors import rebuild_error
+
+    rebuilt = rebuild_error("AudioError", "「a.mp4」没有音轨")
+    assert isinstance(rebuilt, audio.AudioError)

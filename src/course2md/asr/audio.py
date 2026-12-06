@@ -11,28 +11,40 @@ from pathlib import Path
 
 import numpy as np
 
+from ..errors import Course2mdError
+
 SAMPLE_RATE = 16000
 TARGET_RMS_DBFS = -20.0
 PEAK_CEILING = 0.95
+
+
+class AudioError(Course2mdError):
+    """视频读不出声音：没有音轨、文件损坏或格式不受支持。用户换文件或重新下载即可解决，不是程序缺陷。"""
 
 
 def decode(path: Path) -> np.ndarray:
     """返回 [-1, 1] 区间的 float32 单声道波形。"""
     import av
 
-    with av.open(str(path)) as container:
-        if not container.streams.audio:
-            raise ValueError(f"{path} 没有音轨")
-        stream = container.streams.audio[0]
-        resampler = av.AudioResampler(format="s16", layout="mono", rate=SAMPLE_RATE)
-        parts: list[np.ndarray] = []
-        for frame in container.decode(stream):
-            for out_frame in resampler.resample(frame):
+    try:
+        with av.open(str(path)) as container:
+            if not container.streams.audio:
+                raise AudioError(f"「{path.name}」没有音轨，无法转写：请确认视频带声音，或换一个机位的录像")
+            stream = container.streams.audio[0]
+            resampler = av.AudioResampler(format="s16", layout="mono", rate=SAMPLE_RATE)
+            parts: list[np.ndarray] = []
+            for frame in container.decode(stream):
+                for out_frame in resampler.resample(frame):
+                    parts.append(out_frame.to_ndarray().reshape(-1))
+            for out_frame in resampler.resample(None):
                 parts.append(out_frame.to_ndarray().reshape(-1))
-        for out_frame in resampler.resample(None):
-            parts.append(out_frame.to_ndarray().reshape(-1))
+    except av.FFmpegError as exc:
+        # 下载中断留下的残缺文件、改了扩展名的非视频文件都会走到这里；FFmpeg 的英文原因附在后面便于排查
+        raise AudioError(
+            f"无法读取「{path.name}」的音频，文件可能已损坏或格式不受支持：请从「下载」阶段重新运行（{exc}）"
+        ) from exc
     if not parts:
-        raise ValueError(f"{path} 解码不到音频帧")
+        raise AudioError(f"「{path.name}」的音轨是空的，解码不到声音：请确认视频完整，必要时从「下载」阶段重新运行")
     return np.concatenate(parts).astype(np.float32) / 32768.0
 
 
