@@ -88,7 +88,8 @@ def test_queue_run_matches_local_outputs(hub):
     assert tasks[1]["requires"] == ["asr", "hub", PROTOCOL_CAPABILITY]  # 替身视频是本地文件，只有 Hub 所在电脑读得到
     assert ("整理", pytest.approx(0.84), "整理中", 0.5) in progress
     assert events == [{"type": "text", "text": "Agent 输出"}]
-    assert executor.media_worker is None  # 视频存放在 Hub，后续阶段不再绑定下载它的节点
+    # 视频存放在 Hub，后续阶段不绑定下载它的节点
+    assert all(task["affinity"] is None for task in tasks)
 
 
 def test_rerun_reuses_completed_stages(hub):

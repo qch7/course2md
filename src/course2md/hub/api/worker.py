@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from ...core.queue import NODE_PROTOCOL, LeaseLost
+from ...core.queue import NODE_PROTOCOL, ClaimedTask, LeaseLost
 from ...stages.artifacts import output_paths
 from ...stages.registry import STAGE_TYPES
 from ...storage import canonical_json, digest_bytes, file_digest
@@ -195,6 +195,16 @@ def claim(body: ClaimBody, request: Request, worker=Depends(current_worker)) -> 
     task = queue.claim(worker["id"], set(body.capabilities), body.lease_seconds)
     if task is None:
         return {"task": None}
+    try:
+        return {"task": _claimed_payload(task)}
+    except BaseException:
+        # 领取已提交但响应没发出去：立即归还，而不是让任务被占着直到租约过期（最长一小时）
+        queue.release(task.id, worker["id"])
+        raise
+
+
+def _claimed_payload(task: ClaimedTask) -> dict[str, Any]:
+    """交给节点的任务：路径换成 job://，并列出节点需要从 Hub 取回的输入文件。"""
     root = Path(task.payload["options"]["out_dir"])
     payload = to_job_refs(task.payload, root)
     input_files: list[str] = []
@@ -213,14 +223,12 @@ def claim(body: ClaimBody, request: Request, worker=Depends(current_worker)) -> 
                 input_files.append(path.relative_to(root).as_posix())
     payload["input_files"] = sorted(set(input_files))
     return {
-        "task": {
-            "id": task.id,
-            "job_id": task.job_id,
-            "stage": task.stage,
-            "attempts": task.attempts,
-            "lease_until": task.lease_until,
-            "payload": payload,
-        }
+        "id": task.id,
+        "job_id": task.job_id,
+        "stage": task.stage,
+        "attempts": task.attempts,
+        "lease_until": task.lease_until,
+        "payload": payload,
     }
 
 
@@ -378,20 +386,59 @@ def complete(task_id: str, body: CompleteBody, request: Request, worker=Depends(
             except (KeyError, FileNotFoundError):  # 检查之后恰好被另一个任务发布并删除了同一份内容
                 raise HTTPException(status_code=400, detail=f"文件 {target.name} 尚未上传") from None
 
-        def publish() -> None:
-            for target, temporary in staged.items():
-                target.parent.mkdir(parents=True, exist_ok=True)
-                temporary.replace(target)
-
         sizes = {digest: path.stat().st_size for path, digest in zip(staged.values(), targets.values(), strict=True)}
+        publication = _Publication(staged, Path(directory))
         try:
-            digest = queue.complete(task_id, worker["id"], output, body.warnings, body.model, publish=publish)
+            digest = queue.complete(
+                task_id, worker["id"], output, body.warnings, body.model, publish=publication.publish
+            )
         except LeaseLost as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from None
+        except BaseException:
+            publication.undo()  # 发布之后提交失败：数据库已回滚，任务目录也恢复原样
+            raise
     for target, blob_digest in targets.items():
         remember_digest(target, blob_digest)
     _drop_published_blobs(queue, sizes)
     return {"result": digest}
+
+
+class _Publication:
+    """把暂存文件发布到任务目录，任何一步失败都能把任务目录恢复原样。
+
+    被替换的旧文件先挪进暂存目录作备份。Windows 上笔记正被 Obsidian 或同步盘打开时替换会抛
+    PermissionError，之前已替换的文件就成了新旧混杂、而数据库里还是旧结果。
+    """
+
+    def __init__(self, staged: dict[Path, Path], backup_dir: Path) -> None:
+        self._staged = staged
+        self._backup_dir = backup_dir
+        self._done: list[tuple[Path, Path | None]] = []
+
+    def publish(self) -> None:
+        try:
+            for index, (target, temporary) in enumerate(self._staged.items()):
+                target.parent.mkdir(parents=True, exist_ok=True)
+                backup = None
+                if target.exists():
+                    backup = self._backup_dir / f"backup-{index}"
+                    target.replace(backup)
+                self._done.append((target, backup))
+                temporary.replace(target)
+        except BaseException:
+            self.undo()
+            raise
+
+    def undo(self) -> None:
+        for target, backup in reversed(self._done):
+            try:
+                if backup is not None:
+                    backup.replace(target)
+                else:
+                    target.unlink(missing_ok=True)
+            except OSError:  # 尽力恢复：其余文件照常还原，原始错误由调用方抛出
+                continue
+        self._done.clear()
 
 
 # 小文件留给定时回收即可；视频这类大文件已写进任务目录，再留一份在对象库里等于占两倍空间

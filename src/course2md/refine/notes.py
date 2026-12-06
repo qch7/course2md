@@ -58,10 +58,18 @@ def _chat(client: ChatClient, system: str, user: str, max_tokens: int | None = N
     )
 
 
-def summarize_chunks(chunks: list[Chunk], title: str, client: ChatClient, progress: Progress = _noop) -> list[str]:
-    """逐块提炼要点。"""
+def summarize_chunks(
+    chunks: list[Chunk],
+    title: str,
+    client: ChatClient,
+    progress: Progress = _noop,
+    check_cancel: Callable[[], None] | None = None,
+) -> list[str]:
+    """逐块提炼要点。check_cancel 在每块请求前调用，取消时由它抛出异常。"""
     notes: list[str] = []
     for chunk in chunks:
+        if check_cancel is not None:
+            check_cancel()
         progress(
             0.1 + 0.6 * chunk.index / max(len(chunks), 1),
             f"提炼第 {chunk.index}/{len(chunks)} 段（{hhmmss(chunk.start)}-{hhmmss(chunk.end)}）",

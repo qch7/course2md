@@ -61,9 +61,13 @@ class TrashService:
 
         本地应用的输出目录由用户自己选择（可能是知识库），只清理记录，不删除用户磁盘上的文件。
         """
+        with self._manager.locked():
+            self._manager.jobs.pop(job.id, None)
+        self._erase_job(job)
+
+    def _erase_job(self, job: Job) -> None:
+        """删除已从内存表中摘下的任务的持久数据。"""
         manager = self._manager
-        with manager.locked():
-            manager.jobs.pop(job.id, None)
         manager.store.delete_job(job.id)
         manager.queue.discard_job(job.id)
         manager.versions.discard(job.id)
@@ -97,11 +101,33 @@ class TrashService:
                 for course in manager.courses.values()
                 if (deleted_at := course.get("deleted_at")) and deleted_at <= cutoff
             ]
+        # 快照之后到真正删除之间，用户可能恢复了某个任务或课程：删除前在锁内重新确认
+        purged = 0
         for job in jobs:
-            self.purge_job(job)
+            with manager.locked():
+                if not self._still_expired(job, cutoff):
+                    continue
+                manager.jobs.pop(job.id, None)
+            self._erase_job(job)
+            purged += 1
         for course in courses:
+            with manager.locked():
+                current = manager.courses.get(course["id"])
+                deleted_at = current.get("deleted_at") if current is not None else None
+                if current is not course or not deleted_at or deleted_at > cutoff:
+                    continue
             self.purge_course(course)
-        return len(jobs)
+        return purged
+
+    def _still_expired(self, job: Job, cutoff: float) -> bool:
+        """调用方持有管理器锁。任务仍在表里、仍在回收站、已过保留期且没有在运行。"""
+        with job.locked():
+            return (
+                self._manager.jobs.get(job.id) is job
+                and job.deleted_at is not None
+                and job.deleted_at <= cutoff
+                and job.status not in ACTIVE_STATUSES
+            )
 
     def prune_objects(self, grace_seconds: float = 3600.0, now: float | None = None) -> int:
         """回收对象存储中已无引用且超过宽限期的孤立对象（如已发布的临时上传块、已清除任务的产物）。"""

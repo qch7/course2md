@@ -81,3 +81,9 @@ class CrashingResolver(MinimalResolver):
 
 def not_a_resolver():
     raise ImportError("缺少依赖 somepackage")
+
+
+class ClassroomTwinResolver(ClassroomResolver):
+    """另一个包声明了同一个名称，用来检查同名插件全部停用。"""
+
+    label = "示例课堂（另一个）"

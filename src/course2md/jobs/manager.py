@@ -11,32 +11,36 @@ import uuid
 from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, TypeVar, cast
+from typing import Any, TypeVar, cast
 
 from ..config import (
     default_out_dir,
     default_worker_dir,
 )
+from ..core.db import Database
 from ..core.queue import TaskQueue
 from ..core.versions import NoteVersions
+from ..errors import InvalidRequest
 from ..pipeline import JobResult, run_job
+from ..refine import conversation  # 按模块引用：测试按定义处替换 continue_notes
 from ..resolvers import (
     course_identity,
 )
+from ..stages.artifacts import ChatInput
+from ..stages.base import StageContext
+from ..stages.chat import ChatStage
 from ..stages.executor import QueueExecutor, Suspended
 from ..stages.options import JobOptions
 from ..stages.registry import PIPELINE_STAGES, stage_label
 from ..storage import LocalFileStore
+from ..worker import HubLinkManager, LocalNodeManager, WorkerRunner, detect_capabilities
+from ..worker.local import BUILTIN_ID
 from .job import ChatRequest, Job, collect_files
 from .records import CourseRecord, CourseView, MessageRecord, SessionView
 from .serialization import job_from_record, job_to_record
 from .sessions import existing_result
 from .trash import TrashService
 from .workspace_store import WorkspaceStore
-
-if TYPE_CHECKING:
-    from ..refine.conversation import Reply
-    from ..worker import LocalNodeManager, WorkerRunner
 
 FORMATS = ("srt", "vtt", "txt", "md", "json")
 
@@ -57,7 +61,11 @@ class JobManager:
         builtin_worker: bool = True,
         database_url: str = "",
         mode: str = "local",
+        *,
+        background: bool = True,
     ) -> None:
+        """background 为 False 时不启动调度线程与回收站清理线程：测试与离线工具直接调用内部步骤时使用，
+        排进队列的任务不会自动执行。"""
         self.jobs: dict[str, Job] = {}
         self.courses: dict[str, CourseRecord] = {}
         self.warnings: list[str] = []
@@ -71,8 +79,6 @@ class JobManager:
         self._runners: dict[str, threading.Thread] = {}
         data_dir = store_path.parent if store_path else Path(default_out_dir()).expanduser().resolve() / ".course2md"
         if database_url:
-            from ..core.db import Database
-
             self.store = WorkspaceStore(data_dir / "workspace.sqlite3", db=Database(database_url))
         else:
             self.store = WorkspaceStore(store_path or data_dir / "workspace.sqlite3")
@@ -87,9 +93,6 @@ class JobManager:
         self.queue = TaskQueue(self.store.db, LocalFileStore(data_dir / "objects"))
         self.trash = TrashService(self, self._closing)
         self.versions = NoteVersions(self.store.db, self.queue.store)
-        from ..worker import HubLinkManager, LocalNodeManager, detect_capabilities
-        from ..worker.local import BUILTIN_ID
-
         self._worker_resources: dict = {}
         self._worker_exec_lock = threading.Lock()
         self.local_nodes: LocalNodeManager | None = None
@@ -110,7 +113,8 @@ class JobManager:
             default_work_dir=default_worker_dir(),
         )
         self._worker = threading.Thread(target=self._dispatch, daemon=True)
-        self._worker.start()
+        if background:
+            self._worker.start()
         for job in list(self.jobs.values()):
             if job.options:
                 if job.status == "queued" and job.active_operation == "pipeline":
@@ -118,7 +122,8 @@ class JobManager:
                 for message in job.messages:
                     if message["role"] == "user" and message.get("status") == "queued":
                         self._queue.put((job, ChatRequest(message["id"], message["text"])))
-        self.trash.start()
+        if background:
+            self.trash.start()
 
     def locked(self) -> AbstractContextManager[bool]:
         """持有管理器级的锁，保护 ``jobs`` / ``courses`` 两张表。
@@ -145,8 +150,8 @@ class JobManager:
         return self.local_nodes.runner(self._builtin_id)
 
     def submit(self, job: Job, options: JobOptions) -> Job:
-        if getattr(self, "_closing", threading.Event()).is_set():
-            raise ValueError("服务正在退出，请稍后重试")
+        if self._closing.is_set():
+            raise InvalidRequest("服务正在退出，请稍后重试")
         job.options = options
         job.run_id = uuid.uuid4().hex
         job.active_operation = "pipeline"
@@ -224,16 +229,14 @@ class JobManager:
     def close(self) -> None:
         """暂停编排，保留未完成任务供重启后接续。"""
         self._closing.set()
-        self._queue.put(None)
-        self._worker.join(timeout=15)
+        if self._worker.is_alive():
+            self._queue.put(None)
+            self._worker.join(timeout=15)
         for thread in list(self._runners.values()):
             thread.join(timeout=5)
-        hub_links = getattr(self, "hub_links", None)
-        if hub_links is not None:
-            hub_links.close()
-        local_nodes = getattr(self, "local_nodes", None)
-        if local_nodes is not None:
-            local_nodes.close()
+        self.hub_links.close()
+        if self.local_nodes is not None:
+            self.local_nodes.close()
         if self._worker.is_alive():
             print("后台请求尚在退出，已停止课程服务。")
         for job in list(self.jobs.values()):
@@ -244,7 +247,7 @@ class JobManager:
             if any(message["id"] == request_id for message in job.messages):
                 return
             if not job.snapshot()["can_chat"]:
-                raise ValueError("当前课程缺少可续接的笔记上下文，请先完成整理")
+                raise InvalidRequest("当前课程缺少可续接的笔记上下文，请先完成整理")
             job.messages.append({"id": request_id, "role": "user", "text": text, "status": "queued"})
             job.pending_messages += 1
             if job.status not in ("queued", "running"):
@@ -326,11 +329,7 @@ class JobManager:
         def progress(stage: str, fraction: float, message: str, sub: float | None = None) -> None:
             with job.locked():
                 job.stage, job.progress, job.sub, job.message = stage, max(0.0, min(1.0, fraction)), sub, message
-                scale = sub if sub is not None else job.progress
-                bucket = (stage, int(scale * 10))
-                if message and bucket != job._log_bucket:
-                    job._log_bucket = bucket
-                    job.log(f"{stage} · {message}")
+                if job.log_progress(stage, sub if sub is not None else job.progress, message):
                     self.save_job(job)
 
         return progress
@@ -339,18 +338,13 @@ class JobManager:
         """运行流水线并把产物写回任务。"""
         progress = self._progress_reporter(job)
         # 阶段经任务队列交给节点执行；内置 Worker 复用已加载的转写模型。
-        task_queue = getattr(self, "queue", None)
-        executor = (
-            QueueExecutor(
-                task_queue,
-                job.id,
-                reuse=job.reuse,
-                owner_id=job.owner or None,
-                run_id=job.run_id,
-                stop_event=getattr(self, "_closing", None),
-            )
-            if task_queue
-            else None
+        executor = QueueExecutor(
+            self.queue,
+            job.id,
+            reuse=job.reuse,
+            owner_id=job.owner or None,
+            run_id=job.run_id,
+            stop_event=self._closing,
         )
         result = run_job(options, progress=progress, cancel=job.cancel, on_output=job.emit, executor=executor)
         job.result = result
@@ -378,12 +372,11 @@ class JobManager:
         self.save_job(job)
 
     def record_version(self, job: Job, label: str) -> None:
-        versions = getattr(self, "versions", None)
-        if versions is None or not job.result or not job.result.detailed_notes:
+        if not job.result or not job.result.detailed_notes:
             return
         try:
             model = job.agent_model or job.agent
-            versions.record(job.id, job.result.detailed_notes, job.result.brief_notes, label, model)
+            self.versions.record(job.id, job.result.detailed_notes, job.result.brief_notes, label, model)
         except OSError as exc:  # 版本快照失败不影响笔记本身
             job.log(f"笔记版本保存失败：{exc}")
 
@@ -409,9 +402,9 @@ class JobManager:
             ]
         try:
             if job.cancel.is_set():
-                raise ValueError("本轮对话已取消")
+                raise InvalidRequest("本轮对话已取消")
             if not job.result or not job.result.note_workspace or not job.result.detailed_notes or job.options is None:
-                raise ValueError("提取尚未成功，请完成课程整理后重新发送要求")
+                raise InvalidRequest("提取尚未成功，请完成课程整理后重新发送要求")
             with job.locked():
                 job.status, job.stage, job.message, job.error = "running", "对话", "正在处理你的要求", ""
                 self.save_job(job)
@@ -443,42 +436,20 @@ class JobManager:
         workspace: Path,
         detailed: Path,
         options: JobOptions,
-    ) -> Reply:
-        """取得本轮回复：有任务队列时作为阶段派发给节点，否则在本进程内直接调用。
+    ) -> conversation.Reply:
+        """取得本轮回复：作为对话阶段派发给节点执行。
 
         workspace、detailed、options 由调用方校验后传入，避免这里再判空。
         """
-        from ..refine.conversation import continue_notes
-        from ..stages.artifacts import ChatInput
-        from ..stages.base import StageContext
-        from ..stages.chat import ChatStage
-
-        if getattr(self, "queue", None):
-            inputs = ChatInput(
-                workspace,
-                detailed,
-                request.text,
-                history,
-                list((job.out_dir / "frames").rglob("*")),
-            )
-            executor = QueueExecutor(
-                self.queue,
-                job.id,
-                owner_id=job.owner or None,
-                run_id=f"{job.run_id}:{request.id}",
-                stop_event=getattr(self, "_closing", None),
-            )
-            return executor.run(ChatStage(), StageContext(options, cancel=job.cancel, on_output=job.emit), inputs)
-        return continue_notes(
-            workspace,
-            request.text,
-            history,
-            detailed,
-            options.llm,
-            options.agent,
-            job.emit,
-            job.cancel,
+        inputs = ChatInput(workspace, detailed, request.text, history, list((job.out_dir / "frames").rglob("*")))
+        executor = QueueExecutor(
+            self.queue,
+            job.id,
+            owner_id=job.owner or None,
+            run_id=f"{job.run_id}:{request.id}",
+            stop_event=self._closing,
         )
+        return executor.run(ChatStage(), StageContext(options, cancel=job.cancel, on_output=job.emit), inputs)
 
     def _chat_failed(self, job: Job, current: MessageRecord, exc: Exception) -> None:
         with job.locked():
@@ -499,7 +470,7 @@ class JobManager:
                 {"id": uuid.uuid4().hex, "role": "assistant", "text": text, "status": current["status"]}
             )
 
-    def _chat_succeeded(self, job: Job, current: MessageRecord, reply: Reply) -> None:
+    def _chat_succeeded(self, job: Job, current: MessageRecord, reply: conversation.Reply) -> None:
         with job.locked():
             current["status"] = "done"
             job.status, job.stage, job.message = "done", "完成", "两版笔记已更新" if reply.updated else "回复完成"

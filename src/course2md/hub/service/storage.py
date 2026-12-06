@@ -14,6 +14,7 @@ from typing import Any
 
 from ...config import default_out_dir
 from ...core.accounts import LOCAL_USER, User
+from ...errors import InvalidRequest
 from ...jobs.job import ACTIVE_STATUSES, Job, collect_files
 from ...jobs.manager import JobManager
 from ...pipeline import JobResult
@@ -183,12 +184,12 @@ def cleanup_storage(
     """清理所选课次里指定类型的文件。dry_run 只统计会释放多少空间。正在运行的课次跳过。"""
     chosen = tuple(dict.fromkeys(kinds))
     if not chosen or any(kind not in CLEANABLE for kind in chosen):
-        raise ValueError(f"kinds 可选 {', '.join(CLEANABLE)}")
+        raise InvalidRequest(f"kinds 可选 {', '.join(CLEANABLE)}")
     ids = list(dict.fromkeys(job_ids))
     if not ids:
-        raise ValueError("请至少选择一个课次")
+        raise InvalidRequest("请至少选择一个课次")
     if len(ids) > MAX_JOBS_PER_CLEANUP:
-        raise ValueError(f"一次最多清理 {MAX_JOBS_PER_CLEANUP} 个课次")
+        raise InvalidRequest(f"一次最多清理 {MAX_JOBS_PER_CLEANUP} 个课次")
     results: list[dict[str, Any]] = []
     # 与重跑、取消共用管理器锁，避免清理的同时课次开始运行
     with manager.locked():

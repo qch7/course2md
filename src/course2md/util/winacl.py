@@ -7,9 +7,9 @@ course2md 若由另一个沙箱（例如自动化工具或 AI Agent 的受限终
 
 from __future__ import annotations
 
-import os
 import shutil
 import subprocess
+import sys
 import uuid
 from pathlib import Path
 
@@ -25,7 +25,7 @@ ACL_HINT = (
 
 def acl_grant_problem(directory: Path) -> str | None:
     """在 directory 下建临时子目录并尝试授予写权限，失败时返回原因，非 Windows 返回 None。"""
-    if os.name != "nt":
+    if sys.platform != "win32":
         return None
     probe = Path(directory) / f".acl-probe-{uuid.uuid4().hex}"
     try:

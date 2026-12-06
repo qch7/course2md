@@ -7,7 +7,7 @@ from importlib import import_module
 from typing import TYPE_CHECKING, ClassVar
 
 from .artifacts import Transcript
-from .base import BaseStage, StageContext
+from .base import BaseStage, Cancelled, StageContext
 
 if TYPE_CHECKING:
     from .options import JobOptions
@@ -45,7 +45,10 @@ class ProofreadStage(BaseStage[list[Transcript], list[Transcript]]):
                     item.stem,
                     ctx.options.llm,
                     progress=lambda f, m, i=index: ctx.progress("校对", 0.58 + (i - 1) * 0.04 + f * 0.04, m, f),
+                    check_cancel=ctx.check,
                 )
+            except Cancelled:
+                raise
             except Exception as exc:  # noqa: BLE001  校对失败不该毁掉转写结果
                 ctx.warn(f"AI 校对未生效：{exc}")
                 break

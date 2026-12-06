@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -14,6 +13,7 @@ from pathlib import Path
 from typing import Any, ClassVar, Protocol, runtime_checkable
 
 from ..errors import Course2mdError
+from ..util.flags import env_flag
 
 # 解析器接口的主版本号。不兼容的改动才会递增，插件声明的 api_version 必须与之相同。
 RESOLVER_API_VERSION = 1
@@ -32,7 +32,7 @@ TLS_HINT = (
 
 def tls_verify() -> bool:
     """默认校验 HTTPS 证书，仅在用户显式设置时跳过。"""
-    return os.environ.get(INSECURE_TLS_ENV, "").strip().lower() not in ("1", "true", "yes")
+    return not env_flag(INSECURE_TLS_ENV, False)
 
 
 @dataclass

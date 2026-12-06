@@ -10,20 +10,55 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlparse
+
+from markdown_it import MarkdownIt
 
 from ..asr.formats import Segment
 from ..frames.sampling import Frame
 from ..resolvers.base import SessionInfo
 
 ARTIFACT_VERSION = 1
+# 仍能读取的最旧版本。提升 ARTIFACT_VERSION 时，各 from_dict 按 _check 返回的版本把旧字段升级成新结构，
+# 已有的阶段缓存与导入的产物包就不必全部作废；确实无法升级时再提高这个下限。
+MIN_ARTIFACT_VERSION = 1
 
 
-def _check(data: dict[str, Any], kind: str) -> None:
+def _check(data: dict[str, Any], kind: str) -> int:
+    """校验产物类型与版本，返回数据的版本号，供 from_dict 升级旧版本的字段。"""
     if data.get("kind") != kind:
         raise ValueError(f"产物类型不符：需要 {kind}，得到 {data.get('kind')!r}")
     version = data.get("version")
-    if version != ARTIFACT_VERSION:
+    if not isinstance(version, int) or isinstance(version, bool):
         raise ValueError(f"不支持的产物版本 {version!r}（当前 {ARTIFACT_VERSION}）")
+    if version > ARTIFACT_VERSION:
+        raise ValueError(f"产物版本 {version} 比本程序支持的 {ARTIFACT_VERSION} 新，请升级 course2md")
+    if version < MIN_ARTIFACT_VERSION:
+        raise ValueError(f"产物版本 {version} 过旧（最低 {MIN_ARTIFACT_VERSION}），需要重新生成")
+    return version
+
+
+def _local_images(note: Path) -> list[Path]:
+    """笔记里以相对路径引用的本地图片。"""
+    found: list[Path] = []
+    for block in MarkdownIt("commonmark").parse(note.read_text(encoding="utf-8")):
+        for token in block.children or []:
+            if token.type == "image":
+                address = urlparse(str(token.attrGet("src") or ""))
+                if not address.scheme and not address.netloc:
+                    found.append(note.parent / Path(unquote(address.path)))
+    return found
+
+
+def files_available(output: Any) -> bool:
+    """产物引用的文件是否仍可读取，决定阶段缓存能否复用。
+
+    产物自己实现 ``files_available()``；没有实现的（转写正文等保存在 JSON 里的）不依赖外部文件，视为可用。
+    """
+    if isinstance(output, list):
+        return all(files_available(item) for item in output)
+    check = getattr(output, "files_available", None)
+    return bool(check()) if callable(check) else True
 
 
 @dataclass
@@ -40,6 +75,10 @@ class MediaFile:
     def paths(self) -> list[Path]:
         """产物引用的全部文件路径。"""
         return [self.path]
+
+    def files_available(self) -> bool:
+        # 下载阶段的价值就是这份视频：已被清理时必须重新下载，不能当作缓存命中
+        return not self.remote or self.path.is_file()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -122,6 +161,9 @@ class FrameSet:
         """产物引用的全部文件路径。"""
         return [frame.path for frame in self.frames] + ([self.index] if self.index else [])
 
+    def files_available(self) -> bool:
+        return all(path.is_file() for path in self.paths())
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "kind": "frame-set",
@@ -153,6 +195,9 @@ class TranscriptFiles:
         """产物引用的全部文件路径。"""
         return [*self.files.values()] + ([self.meta_path] if self.meta_path else [])
 
+    def files_available(self) -> bool:
+        return all(path.is_file() for path in self.paths())
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "kind": "transcript-files",
@@ -183,6 +228,20 @@ class Notes:
     def paths(self) -> list[Path]:
         """产物引用的全部文件路径。"""
         return [self.detailed, self.brief] + ([self.workspace] if self.workspace else [])
+
+    def files_available(self) -> bool:
+        """两版笔记、Agent 工作区与笔记里引用的本地图片都还在。"""
+        if not self.detailed.is_file() or not self.brief.is_file():
+            return False
+        if self.workspace is not None and (
+            not (self.workspace / "context.json").is_file()
+            or not any(
+                (self.workspace / name).is_file()
+                for name in ("lesson.current.json", "lesson.reviewed.json", "lesson.json")
+            )
+        ):
+            return False
+        return all(path.is_file() for note in (self.detailed, self.brief) for path in _local_images(note))
 
     def to_dict(self) -> dict[str, Any]:
         return {

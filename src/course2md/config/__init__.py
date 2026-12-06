@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..frame_selectors.api import DEFAULT_SELECTOR
+from ..util.flags import env_flag
 from .files import ConfigError, config_path, load_config_file, user_config_dir
 from .schema import SETTINGS, validate_environment
 
@@ -55,7 +56,8 @@ def load_env_file(path: Path | None = None) -> Path | None:
     for candidate in candidates:
         if candidate is None or not candidate.is_file():
             continue
-        for raw in candidate.read_text(encoding="utf-8").splitlines():
+        # utf-8-sig：Windows 记事本等保存的 .env 常带 BOM，否则第一行的变量名会带上 ﻿ 而静默失效
+        for raw in candidate.read_text(encoding="utf-8-sig").splitlines():
             line = raw.strip()
             if not line or line.startswith("#") or "=" not in line:
                 continue
@@ -194,7 +196,7 @@ class LlmConfig:
             max_images=int(env("COURSE2MD_MAX_IMAGES", "12")),
             screen_threshold=int(env("COURSE2MD_SCREEN_THRESHOLD", "40")),
             vision_concurrency=max(1, int(env("COURSE2MD_VISION_CONCURRENCY", "3"))),
-            vision=env("COURSE2MD_LLM_VISION", "0") in ("1", "true", "yes"),
+            vision=env_flag("COURSE2MD_LLM_VISION", False),
         )
 
 
@@ -256,21 +258,21 @@ def default_term_start() -> str:
 
 
 def default_detail() -> bool:
-    return env("COURSE2MD_DETAIL", "1") not in ("0", "false", "no")
+    return env_flag("COURSE2MD_DETAIL", True)
 
 
 def default_frames() -> bool:
-    return env("COURSE2MD_FRAMES", "1") not in ("0", "false", "no")
+    return env_flag("COURSE2MD_FRAMES", True)
 
 
 def default_delete_video() -> bool:
     """网页默认在整理完成后清理 Hub 上本任务下载的视频。"""
-    return env("COURSE2MD_DELETE_VIDEO", "1") not in ("0", "false", "no")
+    return env_flag("COURSE2MD_DELETE_VIDEO", True)
 
 
 def default_delete_node_video() -> bool:
     """网页默认在整理完成后清理各计算节点上缓存的视频。"""
-    return env("COURSE2MD_DELETE_NODE_VIDEO", "1") not in ("0", "false", "no")
+    return env_flag("COURSE2MD_DELETE_NODE_VIDEO", True)
 
 
 def default_frame_interval() -> float:

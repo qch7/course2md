@@ -129,7 +129,7 @@ def _check_output_dir() -> list[Check]:
         writable, detail = False, f"{out_dir} 不可写：{exc}"
     checks.append(Check("输出目录", writable, detail, fatal=True))
 
-    if writable and os.name == "nt":
+    if writable and sys.platform == "win32":
         from .util.winacl import ACL_HINT, acl_grant_problem
 
         acl_problem = acl_grant_problem(out_dir)

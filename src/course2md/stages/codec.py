@@ -7,12 +7,12 @@ from __future__ import annotations
 
 import dataclasses
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
+from ..agents import AgentConfig
+from ..config import AsrConfig, LlmConfig
 from .artifacts import ARTIFACT_TYPES, load_artifact
-
-if TYPE_CHECKING:
-    from .options import JobOptions
+from .options import JobOptions
 
 
 def options_to_dict(options: JobOptions) -> dict[str, Any]:
@@ -23,19 +23,24 @@ def options_to_dict(options: JobOptions) -> dict[str, Any]:
     return data
 
 
-def options_from_dict(data: dict[str, Any]) -> JobOptions:
-    from ..agents import AgentConfig
-    from ..config import AsrConfig, LlmConfig
-    from .options import JobOptions
+def _known_fields(cls: Any, values: dict[str, Any]) -> dict[str, Any]:
+    """只保留 cls 认识的字段。
 
+    Hub 比节点新时，任务选项里会多出节点不认识的字段；新增字段都有默认值，旧节点忽略它们照常执行，
+    而不是每个任务都因 TypeError 失败。真正不兼容的改动靠提升 ``NODE_PROTOCOL`` 拦住。
+    """
+    known = {item.name for item in dataclasses.fields(cls)}
+    return {key: value for key, value in values.items() if key in known}
+
+
+def options_from_dict(data: dict[str, Any]) -> JobOptions:
     values = dict(data)
     values["out_dir"] = Path(values["out_dir"])
     values["formats"] = tuple(values.get("formats") or ())
-    values["asr"] = AsrConfig(**values.get("asr", {}))
-    values["llm"] = LlmConfig(**values.get("llm", {}))
-    values["agent"] = AgentConfig(**values.get("agent", {}))
-    known = {item.name for item in dataclasses.fields(JobOptions)}
-    return JobOptions(**{key: value for key, value in values.items() if key in known})
+    values["asr"] = AsrConfig(**_known_fields(AsrConfig, values.get("asr", {})))
+    values["llm"] = LlmConfig(**_known_fields(LlmConfig, values.get("llm", {})))
+    values["agent"] = AgentConfig(**_known_fields(AgentConfig, values.get("agent", {})))
+    return JobOptions(**_known_fields(JobOptions, values))
 
 
 def encode(value: Any) -> Any:

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import secrets
+import threading
 import time
 import uuid
 from collections.abc import Callable
@@ -23,6 +24,9 @@ from .db import Database
 from .models import ArtifactRow, NoteVersionRow, TaskEventRow, TaskRow, WorkerRow
 
 DEFAULT_LEASE = 60.0
+# 等待阶段完成的编排线程每 0.2 秒轮询一次，每个课次一条。租约以分钟计，几秒内收回过期租约就够了；
+# 每次轮询都扫一遍租约会在 SQLite 单写者下放大锁竞争。
+REAP_INTERVAL = 2.0
 UPLOAD_STALE_SECONDS = 24 * 3600.0  # 分块上传暂存超过这么久没有新分块，视为放弃
 
 # 节点与 Hub 之间的阶段约定版本：阶段拆分、输入输出或文件传输方式发生不兼容变化时加一。
@@ -114,6 +118,8 @@ class TaskQueue:
         self.db = db
         self.store = store
         self.cipher = cipher or FieldCipher.from_env()
+        self._reap_lock = threading.Lock()
+        self._last_reap = float("-inf")
 
     # ------------------------------------------------------------ 提交与查询
     def enqueue(
@@ -508,7 +514,11 @@ class TaskQueue:
             return bool(row.cancel_requested)
 
     def release(self, task_id: str, worker_id: str) -> None:
-        """正常停机时归还租约，下次启动可继续；用户取消仍优先。"""
+        """正常停机时归还租约，下次启动可继续；用户取消仍优先。
+
+        归还不算一次失败尝试：领取时加的次数退回去。否则几次正常重启节点之后，
+        再有一次租约过期，任务就会以「执行节点多次失联」失败。
+        """
         with self.db.session() as session:
             session.execute(
                 update(TaskRow)
@@ -516,8 +526,15 @@ class TaskQueue:
                     TaskRow.id == task_id,
                     TaskRow.worker_id == worker_id,
                     TaskRow.status == "leased",
+                    TaskRow.attempts > 0,
                 )
-                .values(status="pending", worker_id=None, lease_until=None, updated_at=_now())
+                .values(
+                    status="pending",
+                    worker_id=None,
+                    lease_until=None,
+                    attempts=TaskRow.attempts - 1,
+                    updated_at=_now(),
+                )
             )
             session.execute(
                 update(TaskRow)
@@ -527,19 +544,6 @@ class TaskQueue:
                     TaskRow.cancel_requested.is_(True),
                 )
                 .values(status="cancelled", error="任务已取消", error_type="Cancelled", finished_at=_now())
-            )
-
-    def unbind(self, task_id: str, requires: list[str]) -> None:
-        """原节点离线时，允许可重新获取输入的其它节点接手待执行阶段。"""
-        with self.db.session() as session:
-            session.execute(
-                update(TaskRow)
-                .where(TaskRow.id == task_id, TaskRow.status == "pending")
-                .values(
-                    affinity=None,
-                    requires=requires,
-                    updated_at=_now(),
-                )
             )
 
     def progress(
@@ -665,6 +669,15 @@ class TaskQueue:
                 .where(TaskRow.id == task_id, TaskRow.status == "leased")
                 .values(cancel_requested=True, updated_at=now)
             )
+
+    def reap_if_due(self, interval: float = REAP_INTERVAL) -> int:
+        """距上次收回超过 interval 秒时才收回过期租约，供高频轮询使用；所有课次共用同一个节流。"""
+        now = time.monotonic()
+        with self._reap_lock:
+            if now - self._last_reap < interval:
+                return 0
+            self._last_reap = now
+        return self.reap()
 
     def reap(self) -> int:
         """收回过期租约：未超过次数上限的回到队列，否则标记失败。"""

@@ -64,6 +64,10 @@ class _TaskRun:
     error_text: str = ""
 
 
+# 空闲维护（清理节点上过期的缓存视频等）的间隔；外部 Hub 连接的领取循环（worker/link.py）也按它触发
+MAINTENANCE_INTERVAL = 3600.0
+
+
 class WorkerRunner:
     """kind：builtin 或 remote。prepare / finish 是执行前后的钩子（远程节点用来下载输入、上传文件）。"""
 
@@ -94,6 +98,8 @@ class WorkerRunner:
         # 允许同机多个节点连接共享已加载的模型资源与执行互斥锁，避免重复占显存
         self.resources: dict[str, Any] = resources if resources is not None else {}
         self._exec_lock = exec_lock
+        # run_once 在领取前已拿到执行锁、并交给本次执行沿用时为 True；只由本节点自己的线程读写
+        self._lock_from_claim = False
         self._on_task_start = on_task_start
         self._on_task_end = on_task_end
         self.current: str | None = None
@@ -113,10 +119,15 @@ class WorkerRunner:
         self._thread.start()
         return self
 
-    def stop(self, timeout: float = 15) -> None:
+    def interrupt(self) -> None:
+        """让主循环停下并取消正在执行的阶段，不等待、不下线；停机时由调用方自己 join 与下线。"""
         self._stop.set()
-        if self._current_cancel is not None:
-            self._current_cancel.set()
+        cancel = self._current_cancel
+        if cancel is not None:
+            cancel.set()
+
+    def stop(self, timeout: float = 15) -> None:
+        self.interrupt()
         if self._thread is not None:
             self._thread.join(timeout=timeout)
         try:
@@ -136,7 +147,7 @@ class WorkerRunner:
                 if now - last_touch > 20:
                     self.transport.touch_worker(self.worker_id)
                     last_touch = now
-                if now - last_maintenance > 3600:
+                if now - last_maintenance > MAINTENANCE_INTERVAL:
                     self.on_maintenance()
                     last_maintenance = now
                 if self.run_once():
@@ -146,13 +157,26 @@ class WorkerRunner:
             self._stop.wait(self.poll_interval)
 
     def run_once(self) -> bool:
-        if self._exec_lock is not None and self._exec_lock.locked():
+        """领取并执行一个任务。
+
+        同机的多个节点连接共用执行锁：先非阻塞地拿到锁再领取，并一直持有到阶段执行完。
+        先看锁、后领取不是原子的，几个连接会同时领到任务，后领到的带着租约空等，
+        这些任务本可以被别处空闲的节点领走。
+        """
+        lock = self._exec_lock
+        if lock is not None and not lock.acquire(blocking=False):
             return False
-        task = self.transport.claim(self.worker_id, self.capabilities, self.lease_seconds)
-        if task is None:
-            return False
-        self.execute(task)
-        return True
+        self._lock_from_claim = lock is not None
+        try:
+            task = self.transport.claim(self.worker_id, self.capabilities, self.lease_seconds)
+            if task is None:
+                return False
+            self.execute(task)
+            return True
+        finally:
+            if self._lock_from_claim and lock is not None:  # 没走到阶段执行（未领到、准备输入失败）
+                lock.release()
+            self._lock_from_claim = False
 
     # ------------------------------------------------------------ 执行
     def prepare(self, task: ClaimedTask, payload: dict[str, Any]) -> dict[str, Any]:
@@ -174,12 +198,17 @@ class WorkerRunner:
         try:
             self._run_stage(task, run)
         except Cancelled as exc:
-            self._on_cancelled(task, run, exc)
+            self._on_cancelled(task, run, str(exc))
         except LeaseLost:
             run.outcome = "released"
             run.done.set()
         except Exception as exc:  # noqa: BLE001  失败原因交给 Hub 展示
-            self._on_failed(task, run, exc)
+            if run.cancel.is_set() and not run.lost.is_set():
+                # Agent、读图等代码取消时抛的是各自的业务错误（如 AgentError("任务已取消")），
+                # 按取消处理，否则用户取消的整理在 Hub 上记成失败
+                self._on_cancelled(task, run, str(exc) or "已取消")
+            else:
+                self._on_failed(task, run, exc)
         finally:
             run.done.set()
             beat.join(timeout=5)
@@ -233,7 +262,7 @@ class WorkerRunner:
         options = options_from_dict(payload["options"])
         ctx = StageContext(options=options, progress=report, cancel=run.cancel, on_output=emit, warnings=run.warnings)
         lock = self._exec_lock
-        acquired = False
+        acquired, self._lock_from_claim = self._lock_from_claim, False
         try:
             if lock is not None:
                 while not acquired:
@@ -249,22 +278,24 @@ class WorkerRunner:
         output = self.finish(task, output)
         ctx.check()
         if not run.lost.is_set():
-            self.transport.complete(
-                task.id, self.worker_id, encode(output), run.warnings, model=output_model(task.stage, options)
-            )
+            self.submit(task, encode(output), run.warnings, output_model(task.stage, options))
         else:
             run.outcome = "released"
 
-    def _on_cancelled(self, task: ClaimedTask, run: _TaskRun, exc: Cancelled) -> None:
+    def submit(self, task: ClaimedTask, output: Any, warnings: list[str], model: str) -> None:
+        """把编码后的阶段输出交给 Hub。远程节点覆盖它，先上传本阶段写出的文件再提交。"""
+        self.transport.complete(task.id, self.worker_id, output, warnings, model=model)
+
+    def _on_cancelled(self, task: ClaimedTask, run: _TaskRun, message: str) -> None:
         """停机导致的取消交还任务，用户取消则回报为已取消。"""
         run.outcome = "released" if self._stop.is_set() else "cancelled"
-        run.error_text = str(exc)
+        run.error_text = message
         if not run.lost.is_set():
             if self._stop.is_set():
                 self.transport.release(task.id, self.worker_id)
             else:
                 self.transport.fail(
-                    task.id, self.worker_id, str(exc), "Cancelled", cancelled=True, warnings=run.warnings
+                    task.id, self.worker_id, message, "Cancelled", cancelled=True, warnings=run.warnings
                 )
 
     def _on_failed(self, task: ClaimedTask, run: _TaskRun, exc: Exception) -> None:

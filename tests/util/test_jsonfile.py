@@ -49,3 +49,15 @@ def test_file_is_owner_only(tmp_path):
     path = tmp_path / "state.json"
     write_json_private(path, {"token": "x"})
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_atomic_write_keeps_the_old_manifest_when_a_write_fails(tmp_path):
+    """job.json 随时被 Hub 与网页读取：写入中途失败时，读到的仍是上一版完整内容。"""
+    from course2md.util.jsonfile import write_json_atomic
+
+    path = tmp_path / "job.json"
+    write_json_atomic(path, {"status": "done"})
+    with pytest.raises(TypeError):
+        write_json_atomic(path, {"status": object()})
+    assert json.loads(path.read_text(encoding="utf-8")) == {"status": "done"}
+    assert [item.name for item in tmp_path.iterdir()] == ["job.json"]

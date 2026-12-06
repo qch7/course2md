@@ -215,3 +215,161 @@ def test_repeating_a_complete_that_already_took_effect_returns_the_same_result(t
         assert changed.status_code == 409
     finally:
         manager.close()
+
+
+def _runner_with_stage(tmp_path, run, exec_lock=None):
+    db = Database.at(tmp_path / "tasks.sqlite3")
+    queue = TaskQueue(db, LocalFileStore(tmp_path / "objects"))
+    runner = WorkerRunner(queue, set(), worker_id="w", exec_lock=exec_lock)
+    runner.register()
+    task = queue.enqueue(
+        "job", "output", {"options": options_to_dict(JobOptions(source="x", out_dir=tmp_path)), "inputs": None}
+    )
+    return db, queue, runner, task
+
+
+def test_a_stage_cancelled_through_its_own_error_type_is_reported_as_cancelled(tmp_path, monkeypatch):
+    """Agent 取消时抛 AgentError("任务已取消")：Hub 上应记为已取消，而不是失败。"""
+    from course2md.agents import AgentError
+
+    def run(ctx, inputs):
+        ctx.cancel.set()
+        raise AgentError("任务已取消")
+
+    monkeypatch.setattr(
+        "course2md.worker.runner.create_stage", lambda *a, **k: SimpleNamespace(run=run, resources=dict)
+    )
+    db, queue, runner, task = _runner_with_stage(tmp_path, run)
+    try:
+        assert runner.run_once()
+        assert queue.get(task)["status"] == "cancelled"
+    finally:
+        db.dispose()
+
+
+def test_nodes_sharing_an_exec_lock_hold_it_while_claiming(tmp_path, monkeypatch):
+    """先拿锁再领取：否则同机几条连接会同时领到任务，后领到的带着租约空等。"""
+    lock = threading.Lock()
+    seen = []
+    monkeypatch.setattr(
+        "course2md.worker.runner.create_stage",
+        lambda *a, **k: SimpleNamespace(run=lambda *a: seen.append(("run", lock.locked())), resources=dict),
+    )
+    db, queue, runner, task = _runner_with_stage(tmp_path, None, exec_lock=lock)
+    claim = queue.claim
+
+    def spy(*args, **kwargs):
+        seen.append(("claim", lock.locked()))
+        return claim(*args, **kwargs)
+
+    monkeypatch.setattr(queue, "claim", spy)
+    try:
+        assert runner.run_once()
+        assert seen == [("claim", True), ("run", True)]
+        assert not lock.locked()  # 执行完释放
+        assert not runner.run_once()  # 没有任务时也不会把锁留着
+        assert not lock.locked()
+        assert queue.get(task)["status"] == "done"
+    finally:
+        db.dispose()
+
+
+def test_a_claim_whose_response_fails_is_handed_back_at_once(tmp_path, monkeypatch):
+    """领取已提交、但组装响应时出错：任务立即回到队列，而不是被占着直到租约过期。"""
+    manager = JobManager(tmp_path / "db.sqlite3", builtin_worker=False)
+    queue = manager.queue
+    worker, token = queue.create_worker_token("test")
+    task = queue.enqueue("job", "organize", {"options": {"out_dir": str(tmp_path / "course")}, "inputs": None})
+
+    def broken(task):
+        raise OSError("磁盘读取失败")
+
+    monkeypatch.setattr("course2md.hub.api.worker._claimed_payload", broken)
+    try:
+        client = TestClient(create_app(manager), base_url="http://127.0.0.1", raise_server_exceptions=False)
+        response = client.post(
+            "/api/v1/worker/claim", headers={"Authorization": f"Bearer {token}"}, json={"capabilities": []}
+        )
+        assert response.status_code == 500
+        # 未预料的异常只进服务端日志，原始消息（可能带路径等内部信息）不回给客户端
+        assert "磁盘读取失败" not in response.text
+        state = queue.get(task)
+        assert state["status"] == "pending" and state["attempts"] == 0
+    finally:
+        manager.close()
+
+
+def test_a_failed_publish_puts_every_file_back(tmp_path, monkeypatch):
+    """第二个文件替换失败（Windows 上被 Obsidian 打开）：已替换的第一个文件也要还原，任务目录不能新旧混杂。"""
+    manager = JobManager(tmp_path / "db.sqlite3", builtin_worker=False)
+    root = tmp_path / "course"
+    (root / "notes").mkdir(parents=True)
+    detailed, brief = root / "a_详细笔记.md", root / "a_缩略笔记.md"
+    detailed.write_text("旧详细", encoding="utf-8")
+    brief.write_text("旧缩略", encoding="utf-8")
+    queue = manager.queue
+    worker, token = queue.create_worker_token("test")
+    task = queue.enqueue("job", "organize", {"options": {"out_dir": str(root)}, "inputs": None})
+    queue.claim(worker, set())
+    files = {
+        "a_详细笔记.md": queue.store.put_bytes("新详细".encode()),
+        "a_缩略笔记.md": queue.store.put_bytes("新缩略".encode()),
+        "notes/new.png": queue.store.put_bytes(b"png"),
+    }
+    real_replace = Path.replace
+
+    def locked(self, target):
+        if brief in (self, Path(target)):  # 被打开的文件既挪不走，也不能被覆盖
+            raise PermissionError("文件正被另一个程序使用")
+        return real_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", locked)
+    try:
+        client = TestClient(create_app(manager), base_url="http://127.0.0.1", raise_server_exceptions=False)
+        response = client.post(
+            f"/api/v1/worker/tasks/{task}/complete",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"output": None, "files": files},
+        )
+        assert response.status_code == 500
+        assert detailed.read_text(encoding="utf-8") == "旧详细"
+        assert brief.read_text(encoding="utf-8") == "旧缩略"
+        assert not (root / "notes" / "new.png").exists()
+        assert queue.get(task)["status"] == "leased"
+    finally:
+        manager.close()
+
+
+def test_runner_hands_the_result_to_submit_and_interrupt_cancels_the_running_stage(tmp_path, monkeypatch):
+    """子类通过 submit 改变提交方式（远程节点先上传文件），interrupt 取消正在执行的阶段，都不必碰私有成员。"""
+    started = threading.Event()
+
+    def wait_for_cancel(ctx, inputs):
+        started.set()
+        while not ctx.cancel.is_set():
+            time.sleep(0.01)
+
+    stages = iter([lambda ctx, inputs: None, wait_for_cancel])
+    monkeypatch.setattr(
+        "course2md.worker.runner.create_stage", lambda *a, **k: SimpleNamespace(run=next(stages), resources=dict)
+    )
+    db, queue, runner, task = _runner_with_stage(tmp_path, None)
+    submitted = []
+    runner.submit = lambda task, output, warnings, model: submitted.append(task.id)
+    try:
+        assert runner.run_once()
+        assert submitted == [task]
+
+        second = queue.enqueue(
+            "job", "output", {"options": options_to_dict(JobOptions(source="x", out_dir=tmp_path)), "inputs": None}
+        )
+        worker = threading.Thread(target=runner.run_once)
+        worker.start()
+        assert started.wait(5)
+        runner.interrupt()
+        worker.join(5)
+        assert not worker.is_alive()
+        assert queue.get(second)["status"] == "pending"  # 停机导致的取消交还任务
+        assert submitted == [task]
+    finally:
+        db.dispose()

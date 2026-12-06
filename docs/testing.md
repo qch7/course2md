@@ -14,6 +14,9 @@ uv run python scripts/export_openapi.py --check
 uv run --group docs mkdocs build --strict
 ```
 
+改代码时可以先跑 `uv run pytest -q -m "not integration"`：跳过启动真实 HTTP 服务、子进程或跨模块的较慢测试，
+提交前再跑一次完整的 `uv run pytest -q`。
+
 在 `web/` 执行 `pnpm lint`、`pnpm typecheck`、`pnpm test`、`pnpm build`。
 修改接口后运行 `pnpm gen:api` 并提交生成文件。
 

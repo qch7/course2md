@@ -10,8 +10,7 @@ from ..access import NotFound
 
 def list_workers(manager: JobManager, user: User = LOCAL_USER) -> list[dict]:
     """共享节点（无归属）对所有人可见，个人节点只对主人可见，管理员看到全部。"""
-    queue = getattr(manager, "queue", None)
-    workers = queue.workers() if queue is not None else []
+    workers = manager.queue.workers()
     visible = [item for item in workers if user.is_admin or item["owner_id"] in (None, user.id)]
     return [_with_protocol(item) for item in visible]
 
@@ -23,10 +22,7 @@ def _with_protocol(worker: dict) -> dict:
 
 
 def require_queue(manager: JobManager):
-    queue = getattr(manager, "queue", None)
-    if queue is None:
-        raise ValueError("Hub 未启用任务队列")
-    return queue
+    return manager.queue
 
 
 def create_worker_token(manager: JobManager, body: dict, user: User = LOCAL_USER) -> dict:

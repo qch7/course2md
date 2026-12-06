@@ -17,6 +17,7 @@ from course2md.errors import Course2mdError, rebuild_error
 from course2md.plugins import PluginRegistry
 from course2md.stages.base import BaseStage
 from course2md.stages.dispatch import cache_key, output_model, requires_for
+from course2md.stages.executor import MEDIA_STAGES
 from course2md.stages.options import JobOptions
 from course2md.stages.registry import PIPELINE_STAGES, STAGE_LABELS, STAGE_TYPES
 
@@ -123,12 +124,11 @@ def test_every_stage_declares_its_scheduling_contract():
         assert issubclass(stage, BaseStage)
         assert stage.name == name
         assert STAGE_LABELS[name] and STAGE_LABELS[name] != name, f"{name} 缺少中文展示名"
-    # 视频统一存放在 Hub，内置阶段都不需要绑定到某个节点
-    assert [name for name, stage in STAGE_TYPES.items() if stage.anchors_node] == []
-    assert [name for name, stage in STAGE_TYPES.items() if stage.pinned_to_anchor] == []
     assert [name for name, stage in STAGE_TYPES.items() if stage.hub_only] == ["output", "cleanup"]
     # 只有下载阶段会把节点上缓存的视频补传给 Hub，其它阶段输出里引用视频不触发上传
     assert [name for name, stage in STAGE_TYPES.items() if stage.produces_media] == ["download"]
+    # 节点上可能缓存着视频的阶段由声明推出，派节点清理任务时按它找节点
+    assert set(MEDIA_STAGES) == {"download", "media", "frames"}
 
 
 def test_pipeline_stages_describe_their_output():
@@ -225,3 +225,49 @@ def test_agent_startup_is_serialized(entry_points, plugin_module, tmp_path: Path
         assert len(starts) == 2 and starts[1] - starts[0] >= 0.35
     finally:
         agent_registry.reload()
+
+
+def test_invalid_request_is_a_user_error_that_old_value_error_handlers_still_catch():
+    """用户输入错误有自己的类型：接口层据此回 400，旧的 except ValueError 仍能接住，节点上抛出也能还原。"""
+    from course2md.errors import InvalidRequest
+
+    error = InvalidRequest("参数无效")
+    assert isinstance(error, ValueError) and isinstance(error, Course2mdError)
+    assert type(rebuild_error("InvalidRequest", "参数无效")) is InvalidRequest
+
+
+def _raising(error: Exception):
+    def route() -> None:
+        raise error
+
+    return route
+
+
+def test_hub_maps_error_types_to_status_codes(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from course2md.errors import InvalidRequest
+    from course2md.hub.app import create_app
+    from course2md.hub.transfer import PeerHubError, TransferDenied, TransferError
+    from course2md.jobs.manager import JobManager
+
+    manager = JobManager(tmp_path / "db.sqlite3", builtin_worker=False)
+    try:
+        app = create_app(manager)
+        cases = {
+            "invalid": (InvalidRequest("参数无效"), 400),
+            "transfer": (TransferError("地址无效"), 400),
+            "denied": (TransferDenied("不允许"), 403),
+            # 对端鉴权失败也不能回 401：网页会以为本 Hub 登录失效而登出
+            "peer": (PeerHubError("对端鉴权失败"), 502),
+        }
+        for name, (error, _) in cases.items():
+            app.add_api_route(f"/api/v1/_raise/{name}", _raising(error))
+            app.router.routes.insert(0, app.router.routes.pop())  # 排在网页的兜底路由之前
+        client = TestClient(app, base_url="http://127.0.0.1", raise_server_exceptions=False)
+        for name, (error, status) in cases.items():
+            response = client.get(f"/api/v1/_raise/{name}")
+            assert response.status_code == status, name
+            assert response.json()["error"] == str(error)
+    finally:
+        manager.close()

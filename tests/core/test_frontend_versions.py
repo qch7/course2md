@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import queue
-import threading
 from types import SimpleNamespace
 
 import pytest
@@ -16,23 +14,12 @@ from course2md.jobs import manager as server
 from course2md.storage import LocalFileStore
 
 
-def _manager(root):
-    manager = server.JobManager.__new__(server.JobManager)
-    manager.jobs, manager.courses, manager.warnings = {}, {}, []
-    manager._queue = queue.Queue()
-    manager._lock = threading.RLock()
-    manager.store = server.WorkspaceStore(root / "workspace.sqlite3")
-    manager.versions = NoteVersions(manager.store.db, LocalFileStore(root / "objects"))
-    manager.mode = "local"
-    return manager
-
-
-def test_spa_routes_fall_back_to_index(tmp_path):
+def test_spa_routes_fall_back_to_index(tmp_path, idle_manager):
     dist = tmp_path / "dist"
     (dist / "assets").mkdir(parents=True)
     (dist / "index.html").write_text('<div id="app"></div>', encoding="utf-8")
     (dist / "assets" / "index-abc.js").write_text("console.log(1)", encoding="utf-8")
-    client = TestClient(create_app(_manager(tmp_path), web_dist=dist), base_url="http://127.0.0.1")
+    client = TestClient(create_app(idle_manager(tmp_path), web_dist=dist), base_url="http://127.0.0.1")
     assert client.get("/").text == '<div id="app"></div>'
     assert client.get("/job/xyz").text == '<div id="app"></div>'
     assert client.get("/workers").status_code == 200
@@ -42,8 +29,8 @@ def test_spa_routes_fall_back_to_index(tmp_path):
     assert client.get("/api/v1/nowhere").json() == {"error": "未知路径"}
 
 
-def test_without_build_the_root_explains_how_to_build(tmp_path):
-    client = TestClient(create_app(_manager(tmp_path), web_dist=tmp_path / "missing"), base_url="http://127.0.0.1")
+def test_without_build_the_root_explains_how_to_build(tmp_path, idle_manager):
+    client = TestClient(create_app(idle_manager(tmp_path), web_dist=tmp_path / "missing"), base_url="http://127.0.0.1")
     response = client.get("/")
     assert response.status_code == 503 and "pnpm build" in response.text
     assert client.get("/job/xyz").status_code == 404
@@ -66,8 +53,8 @@ def test_versions_are_deduplicated(tmp_path):
 
 
 @pytest.fixture
-def versioned(tmp_path):
-    manager = _manager(tmp_path)
+def versioned(tmp_path, idle_manager):
+    manager = idle_manager(tmp_path)
     out = tmp_path / "out"
     out.mkdir(parents=True)
     detailed, brief = out / "a_详细笔记.md", out / "a_缩略笔记.md"
