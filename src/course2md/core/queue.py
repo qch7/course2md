@@ -540,19 +540,6 @@ class TaskQueue:
                 .values(status="cancelled", error="任务已取消", error_type="Cancelled", finished_at=_now())
             )
 
-    def unbind(self, task_id: str, requires: list[str]) -> None:
-        """原节点离线时，允许可重新获取输入的其它节点接手待执行阶段。"""
-        with self.db.session() as session:
-            session.execute(
-                update(TaskRow)
-                .where(TaskRow.id == task_id, TaskRow.status == "pending")
-                .values(
-                    affinity=None,
-                    requires=requires,
-                    updated_at=_now(),
-                )
-            )
-
     def progress(
         self, task_id: str, worker_id: str, stage: str, fraction: float, message: str, sub: float | None = None
     ) -> None:

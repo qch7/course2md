@@ -14,12 +14,13 @@ from __future__ import annotations
 import os
 import re
 import threading
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
-from ..plugins import discover
+from ..plugins import BUILTIN_PACKAGE, discover
 from .base import RESOLVER_API_VERSION, BaseResolver, ResolverError, ViewOption
 
 ENTRY_POINT_GROUP = "course2md.resolvers"
@@ -77,25 +78,45 @@ def _validate(obj: object) -> list[str]:
     return problems
 
 
-def _load() -> list[_Entry]:
-    disabled = {item.strip() for item in os.environ.get("COURSE2MD_DISABLED_RESOLVERS", "").split(",") if item.strip()}
-    entries: list[_Entry] = []
-    names: set[str] = set()
-    loaded: set[int] = set()
+@dataclass
+class _Loaded:
+    """已加载并通过校验的候选解析器，尚未按名称去重。"""
+
+    origin: str
+    package: str
+    version: str
+    create: Callable[[], Any]
+    sample: Any
+
+    @property
+    def builtin(self) -> bool:
+        return self.package == BUILTIN_PACKAGE
+
+
+def _factory(target: object) -> tuple[Callable[[], Any], Any]:
+    """为入口点对象建工厂与一个样例实例，返回 (工厂, 样例)。
+
+    入口点可以是类、无参工厂函数或已创建的对象。类与工厂在每次匹配时新建实例，避免插件状态跨请求共享；
+    对象原样复用。
+    """
+    create: Callable[[], Any]
+    if isinstance(target, type) or (callable(target) and not hasattr(target, "matches")):
+        create = target
+    else:
+        create = partial(_same, target)
+    return create, create()
+
+
+def _load_all() -> list[_Loaded]:
+    loaded: list[_Loaded] = []
+    seen: set[int] = set()
     for origin, package, version, load in _candidates():
         try:
             target = load()
-            if id(target) in loaded:
+            if id(target) in seen:
                 continue  # 已安装的插件又在 COURSE2MD_RESOLVERS 中指定，视为同一个
-            loaded.add(id(target))
-            # 入口点可以是类、无参工厂函数或已创建的对象。类与工厂在每次匹配时新建实例，
-            # 避免插件状态跨请求共享；对象原样复用。
-            create: Callable[[], Any]
-            if isinstance(target, type) or (callable(target) and not hasattr(target, "matches")):
-                create = target
-            else:
-                create = partial(_same, target)
-            sample = create()
+            seen.add(id(target))
+            create, sample = _factory(target)
         except Exception as exc:  # noqa: BLE001  单个插件出错不影响其它解析器
             _errors.append(f"解析器 {origin} 加载失败（{type(exc).__name__}: {exc}）")
             continue
@@ -103,22 +124,39 @@ def _load() -> list[_Entry]:
         if problems:
             _errors.append(f"解析器 {origin} 未启用：{'；'.join(problems)}")
             continue
-        name = sample.name
+        loaded.append(_Loaded(origin, package, version, create, sample))
+    return loaded
+
+
+def _load() -> list[_Entry]:
+    """按 :mod:`course2md.plugins` 的约定去重：插件不能覆盖内置名称，多个插件同名时全部停用。
+
+    解析器的名称写在对象上（``name`` 属性），加载后才知道，所以不能直接用 PluginRegistry 按入口点名去重。
+    """
+    disabled = {item.strip() for item in os.environ.get("COURSE2MD_DISABLED_RESOLVERS", "").split(",") if item.strip()}
+    loaded = _load_all()
+    builtin_names = {item.sample.name for item in loaded if item.builtin}
+    counts = Counter(item.sample.name for item in loaded if not item.builtin)
+    entries: list[_Entry] = []
+    for item in loaded:
+        name = item.sample.name
         if name in disabled:
             continue
-        if name in names:
-            _errors.append(f"解析器 {origin} 未启用：name「{name}」已被其它解析器使用")
+        if not item.builtin and name in builtin_names:
+            _errors.append(f"解析器 {item.origin} 未启用：不能覆盖内置名称「{name}」")
             continue
-        names.add(name)
+        if not item.builtin and counts[name] > 1:
+            _errors.append(f"解析器 {item.origin} 未启用：多个插件声明了名称「{name}」")
+            continue
         info = ResolverInfo(
             name=name,
-            label=str(getattr(sample, "label", "") or name),
-            source_hint=str(getattr(sample, "source_hint", "") or ""),
-            priority=int(getattr(sample, "priority", 0) or 0),
-            origin="builtin" if package == "course2md" else package,
-            version=version,
+            label=str(getattr(item.sample, "label", "") or name),
+            source_hint=str(getattr(item.sample, "source_hint", "") or ""),
+            priority=int(getattr(item.sample, "priority", 0) or 0),
+            origin="builtin" if item.builtin else item.package,
+            version=item.version,
         )
-        entries.append(_Entry(info, create))
+        entries.append(_Entry(info, item.create))
     entries.sort(key=lambda entry: -entry.info.priority)
     return entries
 

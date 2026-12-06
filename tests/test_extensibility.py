@@ -17,6 +17,7 @@ from course2md.errors import Course2mdError, rebuild_error
 from course2md.plugins import PluginRegistry
 from course2md.stages.base import BaseStage
 from course2md.stages.dispatch import cache_key, output_model, requires_for
+from course2md.stages.executor import MEDIA_STAGES
 from course2md.stages.options import JobOptions
 from course2md.stages.registry import PIPELINE_STAGES, STAGE_LABELS, STAGE_TYPES
 
@@ -123,12 +124,11 @@ def test_every_stage_declares_its_scheduling_contract():
         assert issubclass(stage, BaseStage)
         assert stage.name == name
         assert STAGE_LABELS[name] and STAGE_LABELS[name] != name, f"{name} 缺少中文展示名"
-    # 视频统一存放在 Hub，内置阶段都不需要绑定到某个节点
-    assert [name for name, stage in STAGE_TYPES.items() if stage.anchors_node] == []
-    assert [name for name, stage in STAGE_TYPES.items() if stage.pinned_to_anchor] == []
     assert [name for name, stage in STAGE_TYPES.items() if stage.hub_only] == ["output", "cleanup"]
     # 只有下载阶段会把节点上缓存的视频补传给 Hub，其它阶段输出里引用视频不触发上传
     assert [name for name, stage in STAGE_TYPES.items() if stage.produces_media] == ["download"]
+    # 节点上可能缓存着视频的阶段由声明推出，派节点清理任务时按它找节点
+    assert set(MEDIA_STAGES) == {"download", "media", "frames"}
 
 
 def test_pipeline_stages_describe_their_output():

@@ -17,9 +17,8 @@ from course2md.jobs.job import Job, collect_files
 from course2md.jobs.serialization import job_from_record, job_to_record
 from course2md.jobs.workspace_store import WorkspaceStore
 from course2md.pipeline import JobResult
-from course2md.stages.artifacts import Notes, TranscriptFiles
+from course2md.stages.artifacts import Notes, TranscriptFiles, files_available
 from course2md.stages.codec import decode, encode, options_to_dict
-from course2md.stages.executor import cached_files_exist
 from course2md.stages.options import JobOptions
 from course2md.storage import LocalFileStore
 
@@ -242,7 +241,7 @@ def test_apply_rewrites_every_place_that_remembers_a_path(migrate, legacy):
     done = {task["stage"]: task for task in legacy.queue.tasks_for_job("job1")}
     for stage, key in (("output", "output-key"), ("organize", "note-key")):
         assert legacy.queue.find_reusable(key)["id"] == done[stage]["id"]
-        assert cached_files_exist(decode(legacy.queue.output(done[stage])))
+        assert files_available(decode(legacy.queue.output(done[stage])))
     with legacy.store.db.session() as session:
         results = {row.result for row in session.query(TaskRow)}
         assert {row.digest for row in session.query(ArtifactRow)} == results
@@ -313,7 +312,7 @@ def test_course_without_notes_only_moves_transcripts(migrate, tmp_path):
         assert run(migrate, course, "--apply") == 0
         assert sorted(path.name for path in course.out_dir.iterdir()) == ["frames", "job.json", "transcripts"]
         task = course.queue.tasks_for_job("job1")[0]
-        assert cached_files_exist(decode(course.queue.output(task)))
+        assert files_available(decode(course.queue.output(task)))
     finally:
         course.store.db.dispose()
 

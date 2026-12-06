@@ -78,6 +78,20 @@ def test_artifact_kind_and_version_are_checked():
         load_artifact({"kind": "video"})
 
 
+def test_older_artifact_versions_stay_readable(monkeypatch):
+    """提升 ARTIFACT_VERSION 后，旧版本的阶段缓存与产物包仍能读出（由 from_dict 升级），更旧的才拒绝。"""
+    from course2md.stages import artifacts
+
+    data = Notes(detailed=Path("d.md"), brief=Path("b.md")).to_dict()
+    monkeypatch.setattr(artifacts, "ARTIFACT_VERSION", data["version"] + 1)
+    assert load_artifact(data) == Notes(detailed=Path("d.md"), brief=Path("b.md"))
+    monkeypatch.setattr(artifacts, "MIN_ARTIFACT_VERSION", data["version"] + 1)
+    with pytest.raises(ValueError, match="过旧"):
+        load_artifact(data)
+    with pytest.raises(ValueError, match="版本"):
+        load_artifact({**data, "version": "1"})
+
+
 def test_frame_selector_survives_queue_serialization_and_changes_cache_keys(tmp_path):
     from course2md.stages.artifacts import OrganizeInput
     from course2md.stages.codec import options_from_dict, options_to_dict

@@ -8,20 +8,16 @@
 from __future__ import annotations
 
 import time
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
-from urllib.parse import unquote, urlparse
-
-from markdown_it import MarkdownIt
 
 from ..core.queue import PROTOCOL_CAPABILITY
 from ..errors import rebuild_error
-from .artifacts import FrameSet, MediaFile, Notes, TranscriptFiles
+from .artifacts import files_available
 from .base import Cancelled, Stage, StageContext
 from .cleanup import CleanupStage, NodeCleanupStage
 from .codec import decode, encode, options_to_dict
 from .dispatch import cache_key, requires_for
-from .registry import STAGE_LABELS, StageType, stage_label, stage_type
+from .registry import STAGE_LABELS, STAGE_TYPES, StageType, stage_label, stage_type
 
 if TYPE_CHECKING:
     from threading import Event
@@ -29,8 +25,8 @@ if TYPE_CHECKING:
     from ..core.queue import TaskQueue
 
 
-# 会把视频取到节点本机的阶段：这些阶段的执行节点上可能缓存着视频
-MEDIA_STAGES = ("download", "media", "frames")
+# 会把视频取到节点本机的阶段（读取或产生视频）：这些阶段的执行节点上可能缓存着视频，由阶段声明推出
+MEDIA_STAGES = tuple(name for name, stage in STAGE_TYPES.items() if stage.needs_media or stage.produces_media)
 
 
 class Executor(Protocol):
@@ -58,10 +54,7 @@ class Suspended(RuntimeError):
 
 
 class QueueExecutor:
-    """job_id 用于关联任务；reuse 中的阶段在缓存键相同时直接复用之前的输出。
-
-    声明 ``pinned_to_anchor`` 的阶段由执行 ``anchors_node`` 阶段的同一节点运行（需要读取原视频）。
-    """
+    """job_id 用于关联任务；reuse 中的阶段在缓存键相同时直接复用之前的输出。"""
 
     def __init__(
         self,
@@ -82,7 +75,6 @@ class QueueExecutor:
         self.stop_event = stop_event
         self.poll_interval = poll_interval
         self.wait_hint_after = wait_hint_after
-        self.media_worker: str | None = None  # 执行 anchors_node 阶段的节点
         self.task_ids: list[str] = []
 
     def run(self, stage: Stage, ctx: StageContext, inputs: Any) -> Any:
@@ -97,7 +89,6 @@ class QueueExecutor:
             task = self._wait(existing["id"], ctx, existing["requires"], existing["affinity"])
             for warning in task["warnings"]:
                 ctx.warn(warning)
-            self._remember_anchor(stage.name, task)
             return decode(self.queue.output(task))
         declared = stage_type(stage.name)
         if stage.name in self.reuse:
@@ -138,28 +129,19 @@ class QueueExecutor:
             )
             self.task_ids.append(task_id)
             return result
-        affinity = self.media_worker if declared.pinned_to_anchor else None
         requires = requires_for(stage.name, ctx.options, inputs)
-        if affinity and not self.queue.capable_worker_online(requires, affinity):
-            # 原节点当前不可用时，能解析来源的其它节点可重新下载视频。
-            requires = sorted(set(requires + declared.fallback_requires(ctx.options)))
-            affinity = None
-            label = declared.display_name()
-            ctx.progress(label, 0.56, f"原节点当前无法执行{label}，等待其它节点补下载后执行", None)
         task_id = self.queue.enqueue(
             self.job_id,
             stage.name,
             {"options": options, "inputs": encoded, "run_id": self.run_id},
             requires=requires,
             cache_key=key,
-            affinity=affinity,
             owner_id=self.owner_id,
         )
         self.task_ids.append(task_id)
-        task = self._wait(task_id, ctx, requires, affinity)
+        task = self._wait(task_id, ctx, requires, None)
         for warning in task["warnings"]:
             ctx.warn(warning)
-        self._remember_anchor(stage.name, task)
         return decode(self.queue.output(task))
 
     def _reuse(
@@ -184,13 +166,12 @@ class QueueExecutor:
         except (OSError, ValueError, KeyError, TypeError):
             return None
         output = declared.from_legacy(stored) if legacy else stored
-        if not cached_files_exist(output):
+        if not files_available(output):
             return None
         label = declared.display_name()
         ctx.progress(label, previous["progress"]["fraction"], f"复用之前的{label}结果", None)
         for warning in previous["warnings"]:
             ctx.warn(warning)
-        self._remember_anchor(declared.name, previous)
         if legacy and output is not stored:
             # 登记到新键下，下一次直接命中，阶段历史里也能看到这一步
             self.queue.record_hub_task(
@@ -208,13 +189,9 @@ class QueueExecutor:
             )
         return (output,)
 
-    def _remember_anchor(self, name: str, task: dict[str, Any]) -> None:
-        if stage_type(name).anchors_node:
-            self.media_worker = task["worker_id"]
-
     def _usable(self, task: dict[str, Any]) -> bool:
         try:
-            return cached_files_exist(decode(self.queue.output(task)))
+            return files_available(decode(self.queue.output(task)))
         except (OSError, ValueError, KeyError, TypeError):
             return False
 
@@ -227,15 +204,6 @@ class QueueExecutor:
             task = self.queue.get(task_id)
             if task is None:
                 raise StageFailed("阶段任务记录丢失")
-            if (
-                task["status"] == "pending"
-                and task["affinity"]
-                and stage_type(task["stage"]).pinned_to_anchor
-                and not self.queue.capable_worker_online(task["requires"], task["affinity"])
-            ):
-                requires = stage_type(task["stage"]).fallback_requires(ctx.options)
-                self.queue.unbind(task_id, requires)
-                affinity = None
             if ctx.cancel.is_set() and not task["cancel_requested"] and task["status"] in ("pending", "leased"):
                 self.queue.cancel(task_id)
             if task["progress"]["seq"] != progress_seq:
@@ -317,49 +285,6 @@ def rebuild_task_error(task: dict[str, Any]) -> Exception:
     return rebuild_error(error_type, message) or StageFailed(message, error_type)
 
 
-def cached_files_exist(output: Any) -> bool:
-    """转写正文保存在 JSON 中，可不依赖原视频；截图、笔记等必须仍可读取。"""
-    if isinstance(output, list):
-        return all(cached_files_exist(item) for item in output)
-    if isinstance(output, MediaFile):
-        # 下载阶段的价值就是这份视频：已被清理时必须重新下载，不能当作缓存命中
-        return not output.remote or output.path.is_file()
-    if isinstance(output, FrameSet):
-        return all(frame.path.is_file() for frame in output.frames) and (output.index is None or output.index.is_file())
-    if isinstance(output, TranscriptFiles):
-        return all(path.is_file() for path in output.files.values()) and (
-            output.meta_path is None or output.meta_path.is_file()
-        )
-    if isinstance(output, Notes):
-        return _notes_usable(output)
-    return True
-
-
-def _notes_usable(output: Notes) -> bool:
-    """两版笔记、Agent 工作区与笔记里引用的本地图片都还在。"""
-    if not output.detailed.is_file() or not output.brief.is_file():
-        return False
-    if output.workspace is not None and (
-        not (output.workspace / "context.json").is_file()
-        or not any(
-            (output.workspace / name).is_file()
-            for name in ("lesson.current.json", "lesson.reviewed.json", "lesson.json")
-        )
-    ):
-        return False
-    markdown = MarkdownIt("commonmark")
-    for note in (output.detailed, output.brief):
-        for block in markdown.parse(note.read_text(encoding="utf-8")):
-            for token in block.children or []:
-                if token.type == "image":
-                    address = urlparse(str(token.attrGet("src") or ""))
-                    if not address.scheme and not address.netloc:
-                        path = note.parent / Path(unquote(address.path))
-                        if not path.is_file():
-                            return False
-    return True
-
-
 __all__ = [
     "STAGE_LABELS",
     "Executor",
@@ -367,6 +292,5 @@ __all__ = [
     "QueueExecutor",
     "StageFailed",
     "Suspended",
-    "cached_files_exist",
     "stage_label",
 ]

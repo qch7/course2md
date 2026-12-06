@@ -60,8 +60,7 @@ uv run python scripts/export_openapi.py # 改 Hub 接口后重新导出 OpenAPI
    - `cache_options`：输出依赖的 `JobOptions` 字段，其它字段变化时可以复用旧输出；
    - `requires(options, inputs)`：执行需要的节点能力，能力名见 `worker/capabilities.py`；
    - `model(options)`：记录在产物上的生成模型；
-   - `anchors_node` / `pinned_to_anchor` / `fallback_requires`：需要与持有原视频的节点同机运行时使用；
-   - `needs_media`：要读取原视频时声明，节点才会把视频从 Hub 取到本机；`produces_media`：产生视频的阶段（下载），只有它会把节点上缓存着的视频补传给 Hub；
+   - `needs_media`：要读取原视频时声明，节点才会把视频从 Hub 取到本机；`produces_media`：产生视频的阶段（下载），只有它会把节点上缓存着的视频补传给 Hub。两者都会让执行它的节点在整理完成后收到清理视频的任务；
    - `create(**resources)` / `resources()`：需要在节点上跨任务复用资源（如已加载的模型）时覆盖。
 3. 在 `stages/registry.py` 的 `_STAGES` 中登记；属于主流程、需要支持从该阶段重跑时，同时加进 `PIPELINE_STAGES`。
 4. 输入输出只用 `stages/artifacts.py` 中可 `to_dict` / `from_dict` 的产物，阶段的输入输出要能跨节点序列化。
