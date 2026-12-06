@@ -4,6 +4,8 @@ import { computed, ref } from "vue";
 
 import { client, importPlugin, type Plugin, unwrap } from "@/api/client";
 import ConfirmDialog from "@/components/ConfirmDialog.vue";
+import { useAsyncAction } from "@/composables/useAsyncAction";
+import { useConfirm } from "@/composables/useConfirm";
 import { session } from "@/stores/session";
 import { showError, toast, ui } from "@/stores/ui";
 
@@ -17,8 +19,8 @@ const github = ref("");
 const localPath = ref("");
 const file = ref<File | null>(null);
 const fileInput = ref<HTMLInputElement | null>(null);
-const confirmation = ref<InstanceType<typeof ConfirmDialog> | null>(null);
-const busy = ref(false);
+const { dialog: confirmation, confirm } = useConfirm();
+const { pending: busy, run } = useAsyncAction();
 const operation = ref("");
 type PluginView = "cards" | "list";
 const viewKey = "course2md.plugins.view";
@@ -53,11 +55,19 @@ function chooseFile(event: Event): void {
   file.value = selected;
 }
 
+// 安装或删除失败时插件列表可能已部分变化，重新读取一次
+const refetchOnError = {
+  onError: async (error: unknown) => {
+    showError(error);
+    await plugins.refetch();
+  },
+};
+
 async function install(): Promise<void> {
   if (busy.value || !canInstall.value) return;
   const source = kind.value === "github" ? github.value.trim() : localPath.value.trim();
   if (
-    !(await confirmation.value?.open({
+    !(await confirm({
       title: "安装插件",
       message: `安装「${kind.value === "file" ? file.value?.name : source}」？`,
       detail: "只安装你信任的插件。插件将安装到当前 course2md 环境，完成后需要重启应用生效。",
@@ -65,10 +75,9 @@ async function install(): Promise<void> {
     }))
   )
     return;
-  busy.value = true;
   operation.value = "正在下载并安装插件，请稍候…";
   showError("");
-  try {
+  await run(async () => {
     const result =
       kind.value === "file"
         ? await importPlugin(file.value!)
@@ -79,13 +88,8 @@ async function install(): Promise<void> {
     file.value = null;
     if (fileInput.value) fileInput.value.value = "";
     toast(result.message);
-  } catch (error) {
-    showError(error);
-    await plugins.refetch();
-  } finally {
-    busy.value = false;
-    operation.value = "";
-  }
+  }, refetchOnError);
+  operation.value = "";
 }
 
 async function remove(plugin: Plugin): Promise<void> {
@@ -99,22 +103,16 @@ async function remove(plugin: Plugin): Promise<void> {
     }))
   )
     return;
-  busy.value = true;
   operation.value = "正在删除插件，请稍候…";
   showError("");
-  try {
+  await run(async () => {
     const result = await unwrap(
       client.DELETE("/api/v1/plugins/{name}", { params: { path: { name: plugin.name } } }),
     );
     queryClient.setQueryData(["plugins"], result);
     toast(result.message);
-  } catch (error) {
-    showError(error);
-    await plugins.refetch();
-  } finally {
-    busy.value = false;
-    operation.value = "";
-  }
+  }, refetchOnError);
+  operation.value = "";
 }
 </script>
 

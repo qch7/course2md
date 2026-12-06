@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { useQuery } from "@tanstack/vue-query";
-import { computed, ref } from "vue";
+import { computed } from "vue";
 
 import { client, unwrap } from "@/api/client";
 import ConfirmDialog from "@/components/ConfirmDialog.vue";
+import { useAsyncAction } from "@/composables/useAsyncAction";
+import { useConfirm } from "@/composables/useConfirm";
+import { useSelection } from "@/composables/useSelection";
 import { loadAll } from "@/stores/jobs";
-import { showError, toast, ui } from "@/stores/ui";
+import { toast, ui } from "@/stores/ui";
 import { fileSize, jobStatus } from "@/utils/format";
 
 // 柱状条里各类型的顺序与颜色；颜色沿用主题变量，保证深浅色下都清晰。
@@ -21,17 +24,17 @@ const kindColors: Record<string, string> = {
 };
 const tableKinds = ["video", "frames", "transcript", "notes"];
 
-const confirmation = ref<InstanceType<typeof ConfirmDialog> | null>(null);
+const { dialog: confirmation, confirm } = useConfirm();
 const storage = useQuery({
   queryKey: ["storage"],
   queryFn: () => unwrap(client.GET("/api/v1/storage")),
 });
 const data = computed(() => storage.data.value);
 
-const chosenKinds = ref(new Set<string>(["video"]));
-const selected = ref(new Set<string>());
-const working = ref(false);
-const collapsed = ref(new Set<string>());
+const chosenKinds = useSelection(["video"]);
+const selected = useSelection<string>();
+const collapsed = useSelection<string>();
+const { pending: working, run } = useAsyncAction();
 
 const catalog = computed(() => data.value?.catalog ?? []);
 const cleanable = computed(() => catalog.value.filter((item) => item.cleanable));
@@ -53,95 +56,72 @@ const segments = computed(() => {
 /** 所选课次里、所选类型合计能释放的空间（按已有统计估算，真正的数字以清理结果为准）。 */
 const reclaimable = computed(() =>
   allJobs.value
-    .filter((job) => selected.value.has(job.id))
+    .filter((job) => selected.has(job.id))
     .reduce(
       (sum, job) =>
-        sum + [...chosenKinds.value].reduce((inner, kind) => inner + (job.kinds?.[kind]?.size ?? 0), 0),
+        sum + [...chosenKinds.items].reduce((inner, kind) => inner + (job.kinds?.[kind]?.size ?? 0), 0),
       0,
     ),
 );
-const impacts = computed(() => cleanable.value.filter((item) => chosenKinds.value.has(item.kind)));
-const canClean = computed(() => selected.value.size > 0 && chosenKinds.value.size > 0 && !working.value);
-
-function withMember(set: Set<string>, id: string, checked: boolean): Set<string> {
-  const next = new Set(set);
-  if (checked) next.add(id);
-  else next.delete(id);
-  return next;
-}
-
-function toggleKind(kind: string, checked: boolean): void {
-  chosenKinds.value = withMember(chosenKinds.value, kind, checked);
-}
-
-function toggleJob(id: string, checked: boolean): void {
-  selected.value = withMember(selected.value, id, checked);
-}
-
-function toggleCourse(ids: string[], checked: boolean): void {
-  const next = new Set(selected.value);
-  for (const id of ids) {
-    if (checked) next.add(id);
-    else next.delete(id);
-  }
-  selected.value = next;
-}
+const impacts = computed(() => cleanable.value.filter((item) => chosenKinds.has(item.kind)));
+const canClean = computed(() => selected.size > 0 && chosenKinds.size > 0 && !working.value);
 
 function idleIds(course: { jobs?: { id: string; busy?: boolean }[] }): string[] {
   return (course.jobs ?? []).filter((job) => !job.busy).map((job) => job.id);
 }
 
 function courseChecked(course: { jobs?: { id: string; busy?: boolean }[] }): boolean {
-  const ids = idleIds(course);
-  return ids.length > 0 && ids.every((id) => selected.value.has(id));
+  return selected.allOf(idleIds(course));
 }
 
 /** 勾选所有还有视频的课次：最常见的回收空间方式。 */
 function pickWithVideo(): void {
-  chosenKinds.value = new Set(["video"]);
-  selected.value = new Set(
-    idleJobs.value.filter((job) => (job.kinds?.video?.size ?? 0) > 0).map((job) => job.id),
-  );
+  chosenKinds.replace(["video"]);
+  selected.replace(idleJobs.value.filter((job) => (job.kinds?.video?.size ?? 0) > 0).map((job) => job.id));
 }
 
-function run(dryRun: boolean) {
+function cleanup(dryRun: boolean) {
   return unwrap(
     client.POST("/api/v1/storage/cleanup", {
-      body: { job_ids: [...selected.value], kinds: [...chosenKinds.value], dry_run: dryRun },
+      body: { job_ids: [...selected.items], kinds: [...chosenKinds.items], dry_run: dryRun },
     }),
   );
 }
 
 async function clean(): Promise<void> {
   if (!canClean.value) return;
-  working.value = true;
-  try {
-    const preview = await run(true);
-    const kinds = [...chosenKinds.value].map((kind) => labels.value[kind]).join("、");
-    const confirmed = await confirmation.value?.open({
+  await run(async () => {
+    const preview = await cleanup(true);
+    const kinds = [...chosenKinds.items].map((kind) => labels.value[kind]).join("、");
+    const confirmed = await confirm({
       title: "清理存储",
-      message: `清理 ${selected.value.size} 个课次的${kinds}，预计释放 ${fileSize(preview.freed)}？`,
+      message: `清理 ${selected.size} 个课次的${kinds}，预计释放 ${fileSize(preview.freed)}？`,
       detail: `${impacts.value.map((item) => `${item.label}：${item.impact}`).join("\n")}\n转写文件与笔记不会被删除。`,
       confirmText: "清理",
     });
     if (!confirmed) return;
-    const done = await run(false);
+    const done = await cleanup(false);
     const skipped = (done.jobs ?? []).filter((job) => job.skipped).length;
-    selected.value = new Set();
+    selected.clear();
     await Promise.all([storage.refetch(), loadAll()]);
     toast(`已释放 ${fileSize(done.freed)}${skipped ? `，${skipped} 个课次正在运行已跳过` : ""}`);
-  } catch (error) {
-    showError(error);
-  } finally {
-    working.value = false;
-  }
+  });
+}
+
+function toggleKind(kind: string, checked: boolean): void {
+  chosenKinds.toggle(kind, checked);
+}
+
+function toggleJob(id: string, checked: boolean): void {
+  selected.toggle(id, checked);
+}
+
+function toggleCourse(ids: string[], checked: boolean): void {
+  selected.setMany(ids, checked);
 }
 
 function toggleCollapsed(id: string): void {
-  const next = new Set(collapsed.value);
-  if (next.has(id)) next.delete(id);
-  else next.add(id);
-  collapsed.value = next;
+  collapsed.toggle(id);
 }
 </script>
 

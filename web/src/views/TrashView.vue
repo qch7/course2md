@@ -1,17 +1,18 @@
 <script setup lang="ts">
 import { useQuery } from "@tanstack/vue-query";
-import { ref } from "vue";
 
 import { client, unwrap } from "@/api/client";
 import ConfirmDialog from "@/components/ConfirmDialog.vue";
+import { useKeyedAction } from "@/composables/useAsyncAction";
+import { useConfirm } from "@/composables/useConfirm";
 import { loadAll } from "@/stores/jobs";
-import { showError, toast, ui } from "@/stores/ui";
+import { toast, ui } from "@/stores/ui";
 import { dateTime } from "@/utils/format";
 
 type Kind = "course" | "job";
 
-const confirmation = ref<InstanceType<typeof ConfirmDialog> | null>(null);
-const busy = ref("");
+const { dialog: confirmation, confirm } = useConfirm();
+const { pending: busy, run } = useKeyedAction<string>();
 const trash = useQuery({
   queryKey: ["trash"],
   queryFn: () => unwrap(client.GET("/api/v1/trash")),
@@ -22,23 +23,18 @@ function daysLeft(purgeAt: number): number {
 }
 
 async function restore(kind: Kind, id: string, title: string): Promise<void> {
-  busy.value = id;
-  try {
+  await run(id, async () => {
     await unwrap(
       client.POST("/api/v1/trash/{kind}/{item_id}/restore", { params: { path: { kind, item_id: id } } }),
     );
     await Promise.all([loadAll(), trash.refetch()]);
     toast(`已恢复「${title}」`);
-  } catch (error) {
-    showError(error);
-  } finally {
-    busy.value = "";
-  }
+  });
 }
 
 async function purge(kind: Kind, id: string, title: string): Promise<void> {
   const removesFiles = trash.data.value?.removes_files ?? false;
-  const confirmed = await confirmation.value?.open({
+  const confirmed = await confirm({
     title: "永久删除",
     message: `确定永久删除「${title}」？`,
     detail: removesFiles
@@ -47,18 +43,13 @@ async function purge(kind: Kind, id: string, title: string): Promise<void> {
     confirmText: "永久删除",
   });
   if (!confirmed) return;
-  busy.value = id;
-  try {
+  await run(id, async () => {
     await unwrap(
       client.DELETE("/api/v1/trash/{kind}/{item_id}", { params: { path: { kind, item_id: id } } }),
     );
     await trash.refetch();
     toast("已永久删除");
-  } catch (error) {
-    showError(error);
-  } finally {
-    busy.value = "";
-  }
+  });
 }
 </script>
 

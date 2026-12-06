@@ -2,9 +2,10 @@
 import { reactive, ref } from "vue";
 
 import { client, type HubLink, unwrap } from "@/api/client";
-import type ConfirmDialog from "@/components/ConfirmDialog.vue";
+import { useKeyedAction } from "@/composables/useAsyncAction";
+import type { ConfirmHandle } from "@/composables/useConfirm";
 import { session } from "@/stores/session";
-import { showError, toast } from "@/stores/ui";
+import { toast } from "@/stores/ui";
 import { hubHost, linkDotClass, linkStatusLabels, parseWorkerCommand } from "@/utils/mesh";
 
 // 外部 Hub 区块：本机作为计算节点连出的远程 Hub 列表与增删改、连接控制。
@@ -14,12 +15,12 @@ const props = defineProps<{
   links: HubLink[];
   defaultName?: string;
   defaultWorkDir?: string;
-  confirm: InstanceType<typeof ConfirmDialog> | null;
+  confirm: ConfirmHandle | null;
 }>();
 const emit = defineEmits<{ changed: [] }>();
 
 const showAdd = ref(false);
-const busyLink = ref<string | null>(null);
+const { pending: busyLink, run } = useKeyedAction<string>();
 const expandedLogs = reactive<Record<string, boolean>>({});
 const editingId = ref<string | null>(null);
 
@@ -54,8 +55,7 @@ function handleHubInput(target: { hub_url: string; token: string; name: string; 
 }
 
 async function addHubLink(): Promise<void> {
-  busyLink.value = "new";
-  try {
+  await run("new", async () => {
     await unwrap(
       client.POST("/api/v1/hub-links", {
         body: {
@@ -80,11 +80,7 @@ async function addHubLink(): Promise<void> {
     showAdd.value = false;
     toast("已添加并开始连接远程 Hub");
     emit("changed");
-  } catch (error) {
-    showError(error);
-  } finally {
-    busyLink.value = null;
-  }
+  });
 }
 
 function startEdit(link: HubLink): void {
@@ -99,8 +95,7 @@ function startEdit(link: HubLink): void {
 }
 
 async function saveEdit(linkId: string): Promise<void> {
-  busyLink.value = linkId;
-  try {
+  await run(linkId, async () => {
     const body: Record<string, unknown> = {
       hub_url: editForm.hub_url.trim(),
       name: editForm.name.trim(),
@@ -119,78 +114,52 @@ async function saveEdit(linkId: string): Promise<void> {
     editingId.value = null;
     toast("已保存连接配置");
     emit("changed");
-  } catch (error) {
-    showError(error);
-  } finally {
-    busyLink.value = null;
-  }
+  });
 }
 
 async function connectLink(linkId: string): Promise<void> {
-  busyLink.value = linkId;
-  try {
+  await run(linkId, async () => {
     await unwrap(
-      client.POST("/api/v1/hub-links/{link_id}/connect", {
-        params: { path: { link_id: linkId } },
-      }),
+      client.POST("/api/v1/hub-links/{link_id}/connect", { params: { path: { link_id: linkId } } }),
     );
     toast("正在连接远程 Hub");
     emit("changed");
-  } catch (error) {
-    showError(error);
-  } finally {
-    busyLink.value = null;
-  }
+  });
+}
+
+/** 节点正在为这个 Hub 执行阶段时先确认：断开或重连会把当前阶段还给远程 Hub。 */
+async function confirmInterrupt(link: HubLink, action: string, confirmText: string): Promise<boolean> {
+  if (link.status !== "busy") return true;
+  return (
+    (await props.confirm?.open({
+      title: `${action}远程 Hub`,
+      message: `节点正在为 ${hubHost(link.hub_url)} 执行「${link.current_task?.stage ?? "任务"}」，确定立即${action}？`,
+      detail: "当前阶段会归还给远程 Hub 等待重新派发。",
+      confirmText,
+    })) ?? false
+  );
 }
 
 async function restartLink(link: HubLink): Promise<void> {
-  if (link.status === "busy") {
-    const confirmed = await props.confirm?.open({
-      title: "重新连接远程 Hub",
-      message: `节点正在为 ${hubHost(link.hub_url)} 执行「${link.current_task?.stage ?? "任务"}」，确定立即重新连接？`,
-      detail: "当前阶段会归还给远程 Hub 等待重新派发。",
-      confirmText: "立即重新连接",
-    });
-    if (!confirmed) return;
-  }
-  busyLink.value = link.id;
-  try {
+  if (!(await confirmInterrupt(link, "重新连接", "立即重新连接"))) return;
+  await run(link.id, async () => {
     await unwrap(
       client.POST("/api/v1/hub-links/{link_id}/restart", { params: { path: { link_id: link.id } } }),
     );
     toast("正在重新连接远程 Hub");
     emit("changed");
-  } catch (error) {
-    showError(error);
-  } finally {
-    busyLink.value = null;
-  }
+  });
 }
 
 async function disconnectLink(link: HubLink): Promise<void> {
-  if (link.status === "busy") {
-    const confirmed = await props.confirm?.open({
-      title: "断开远程 Hub",
-      message: `节点正在为 ${hubHost(link.hub_url)} 执行「${link.current_task?.stage ?? "任务"}」，确定立即断开？`,
-      detail: "当前阶段会归还给远程 Hub 等待重新派发。",
-      confirmText: "立即断开",
-    });
-    if (!confirmed) return;
-  }
-  busyLink.value = link.id;
-  try {
+  if (!(await confirmInterrupt(link, "断开", "立即断开"))) return;
+  await run(link.id, async () => {
     await unwrap(
-      client.POST("/api/v1/hub-links/{link_id}/disconnect", {
-        params: { path: { link_id: link.id } },
-      }),
+      client.POST("/api/v1/hub-links/{link_id}/disconnect", { params: { path: { link_id: link.id } } }),
     );
     toast("已断开远程 Hub");
     emit("changed");
-  } catch (error) {
-    showError(error);
-  } finally {
-    busyLink.value = null;
-  }
+  });
 }
 
 async function deleteLink(link: HubLink): Promise<void> {
@@ -201,21 +170,12 @@ async function deleteLink(link: HubLink): Promise<void> {
     confirmText: "移除连接",
   });
   if (!confirmed) return;
-  busyLink.value = link.id;
-  try {
-    await unwrap(
-      client.DELETE("/api/v1/hub-links/{link_id}", {
-        params: { path: { link_id: link.id } },
-      }),
-    );
+  await run(link.id, async () => {
+    await unwrap(client.DELETE("/api/v1/hub-links/{link_id}", { params: { path: { link_id: link.id } } }));
     if (editingId.value === link.id) editingId.value = null;
     toast("已移除外部 Hub 连接");
     emit("changed");
-  } catch (error) {
-    showError(error);
-  } finally {
-    busyLink.value = null;
-  }
+  });
 }
 
 // 供父组件在拓扑图详情弹窗里触发同样的操作
