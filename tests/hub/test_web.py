@@ -63,6 +63,7 @@ def web(tmp_path, monkeypatch, idle_manager):
         httpd.stop()
 
 
+@pytest.mark.integration
 def test_job_keeps_explicit_flags_and_environment_runtime_settings(web, monkeypatch):
     monkeypatch.setenv("COURSE2MD_AGENT_TIMEOUT", "420")
     monkeypatch.setenv("COURSE2MD_CHUNK_CHARS", "4321")
@@ -96,6 +97,7 @@ def test_job_keeps_explicit_flags_and_environment_runtime_settings(web, monkeypa
     assert options.asr.compute_type == "int8"
 
 
+@pytest.mark.integration
 def test_config_and_omitted_job_flags_use_environment_defaults(web, monkeypatch):
     monkeypatch.setenv("COURSE2MD_AGENT", "none")
     monkeypatch.setenv("COURSE2MD_DETAIL", "0")
@@ -114,6 +116,7 @@ def test_config_and_omitted_job_flags_use_environment_defaults(web, monkeypatch)
     assert options.agent.resolved_command() == []
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("route", ["file", "preview"])
 @pytest.mark.parametrize("relative", ["../output-other/secret.txt", "..\\output-other\\secret.txt"])
 def test_file_routes_reject_same_prefix_sibling_directory(web, route, relative):
@@ -122,6 +125,7 @@ def test_file_routes_reject_same_prefix_sibling_directory(web, route, relative):
     assert b"outside-output" not in body
 
 
+@pytest.mark.integration
 def test_file_routes_serve_nested_unicode_filename(web):
     path = web.output / "notes" / "课堂笔记.md"
     path.parent.mkdir()
@@ -136,6 +140,7 @@ def test_file_routes_serve_nested_unicode_filename(web):
     assert headers["Content-Disposition"] == f"attachment; filename*=UTF-8''{quote(path.name)}"
 
 
+@pytest.mark.integration
 def test_markdown_preview_renders_safe_local_images_and_companion_link(web):
     assets = web.output / "notes" / "assets"
     assets.mkdir(parents=True)
@@ -166,6 +171,7 @@ def test_markdown_preview_renders_safe_local_images_and_companion_link(web):
     assert headers["X-Content-Type-Options"] == "nosniff"
 
 
+@pytest.mark.integration
 def test_markdown_preview_resolves_images_of_a_top_level_note(web):
     assets = web.output / "notes" / "assets"
     assets.mkdir(parents=True)
@@ -187,6 +193,7 @@ def test_markdown_preview_resolves_images_of_a_top_level_note(web):
     assert status == 200 and body == b"image-fixture"
 
 
+@pytest.mark.integration
 def test_file_listing_marks_top_level_notes_and_keeps_support_files(web):
     from course2md.pipeline import JobResult
 
@@ -218,6 +225,7 @@ def test_file_listing_marks_top_level_notes_and_keeps_support_files(web):
     }  # 锁文件不列出
 
 
+@pytest.mark.integration
 def test_file_listing_keeps_both_notes_bundle_and_images(web):
     from course2md.pipeline import JobResult
 
@@ -233,6 +241,7 @@ def test_file_listing_keeps_both_notes_bundle_and_images(web):
     assert {item["name"] for item in files[:2]} == {detailed.name, brief.name}
 
 
+@pytest.mark.integration
 def test_web_lists_and_selects_codex(web, monkeypatch):
     monkeypatch.setenv("COURSE2MD_AGENT", "codex")
     status, headers, body = web.request("GET", "/api/v1/config")
@@ -246,6 +255,7 @@ def test_web_lists_and_selects_codex(web, monkeypatch):
     assert json.loads(body)["job"]["agent"] == "codex"
 
 
+@pytest.mark.integration
 def test_web_cleanup_defaults_and_message_request_are_explicit(web, monkeypatch):
     monkeypatch.setenv("COURSE2MD_DELETE_VIDEO", "1")
     status, headers, body = web.request("GET", "/api/v1/config")
@@ -260,6 +270,7 @@ def test_web_cleanup_defaults_and_message_request_are_explicit(web, monkeypatch)
     assert status == 400
 
 
+@pytest.mark.integration
 def test_output_cursor_survives_buffer_truncation(web):
     for index in range(530):
         web.job.emit({"kind": "assistant", "text": f"输出 {index}"})
@@ -322,6 +333,7 @@ def test_manager_shutdown_releases_queue_worker(tmp_path, monkeypatch):
     assert not manager._worker.is_alive()
 
 
+@pytest.mark.integration
 def test_web_rejects_unavailable_codex_before_enqueuing(web, monkeypatch):
 
     monkeypatch.setattr("course2md.agents.codex.codex_prefix", lambda: None)
@@ -387,6 +399,7 @@ def _write_result(folder: Path, *, complete: bool) -> None:
         (folder / "job.json").write_text(json.dumps({"detailed_notes": str(note)}), encoding="utf-8")
 
 
+@pytest.mark.integration
 def test_resolve_reports_course_week_and_existing_results(web, monkeypatch):
     patch_get_resolver(monkeypatch, lambda source: _fake_resolver())
     _write_result(web.output / "编译原理" / "2026-11-02 13-30", complete=True)
@@ -408,6 +421,7 @@ def test_resolve_reports_course_week_and_existing_results(web, monkeypatch):
     assert Path(data["sessions"][0]["folder"]).parent.name == "编译原理"
 
 
+@pytest.mark.integration
 def test_resolve_honours_explicit_term_start(web, monkeypatch):
     patch_get_resolver(monkeypatch, lambda source: _fake_resolver())
     status, headers, body = web.request(
@@ -426,6 +440,7 @@ def test_resolve_honours_explicit_term_start(web, monkeypatch):
     assert [session["week"] for session in data["sessions"]] == [10, 9]
 
 
+@pytest.mark.integration
 def test_batch_create_needs_overwrite_confirmation(web, monkeypatch):
     patch_get_resolver(monkeypatch, lambda source: _fake_resolver())
     _write_result(web.output / "编译原理" / "2026-11-02 13-30", complete=True)
@@ -459,6 +474,7 @@ def test_batch_create_needs_overwrite_confirmation(web, monkeypatch):
     assert {options.course for options in web.captured} == {"编译原理"}
 
 
+@pytest.mark.integration
 def test_repeated_create_for_same_session_replaces_completed_job(web, monkeypatch):
     patch_get_resolver(monkeypatch, lambda source: _fake_resolver())
     payload = {
@@ -480,6 +496,7 @@ def test_repeated_create_for_same_session_replaces_completed_job(web, monkeypatc
     assert web.manager.jobs[json.loads(body)["jobs"][0]["id"]].title == "编译原理 2026-11-02 13:30"
 
 
+@pytest.mark.integration
 def test_listing_sessions_does_not_hold_the_manager_lock(web, monkeypatch):
     """解析来源可能要等节点几十秒，期间其它请求（任务列表、调度）不能被管理器锁挡住。"""
     held = []
@@ -505,6 +522,7 @@ def test_listing_sessions_does_not_hold_the_manager_lock(web, monkeypatch):
     assert held == [False]
 
 
+@pytest.mark.integration
 def test_running_session_rejects_duplicate_submission(web, monkeypatch):
     patch_get_resolver(monkeypatch, lambda source: _fake_resolver())
     payload = {"source": "demo://course", "session_ids": ["2"], "agent": "none", "out_dir": str(web.output)}
@@ -517,6 +535,7 @@ def test_running_session_rejects_duplicate_submission(web, monkeypatch):
     assert "正在整理中" in json.loads(body)["error"]
 
 
+@pytest.mark.integration
 def test_resolved_course_survives_restart_before_any_download(web, monkeypatch):
     patch_get_resolver(monkeypatch, lambda source: _fake_resolver())
     status, _, body = web.request(
@@ -546,6 +565,7 @@ def test_resolved_course_survives_restart_before_any_download(web, monkeypatch):
         restored.close()
 
 
+@pytest.mark.integration
 def test_saved_course_refresh_and_continue_with_another_session(web, monkeypatch):
     patch_get_resolver(monkeypatch, lambda source: _fake_resolver())
     _, _, body = web.request(
@@ -594,6 +614,7 @@ def test_saved_course_refresh_and_continue_with_another_session(web, monkeypatch
     assert len(web.captured) == 2
 
 
+@pytest.mark.integration
 def test_refresh_failure_keeps_saved_sessions(web, monkeypatch):
     patch_get_resolver(monkeypatch, lambda source: _fake_resolver())
     _, _, body = web.request("POST", "/api/v1/resolve", {"source": "demo://course"})
@@ -655,6 +676,7 @@ def test_all_job_states_and_custom_output_survive_restart(tmp_path, monkeypatch,
         restored.close()
 
 
+@pytest.mark.integration
 def test_replacing_job_also_replaces_persisted_record(web, monkeypatch):
     patch_get_resolver(monkeypatch, lambda source: _fake_resolver())
     payload = {"source": "demo://course", "session_ids": ["2"], "agent": "none"}
@@ -680,6 +702,7 @@ def classroom_plugin(monkeypatch):
     resolvers.reload()
 
 
+@pytest.mark.integration
 def test_plugin_credentials_change_reuses_course(web, classroom_plugin):
     _, _, body = web.request("POST", "/api/v1/resolve", {"source": "fake://course/1234?token=OLD"})
     course_id = json.loads(body)["course_id"]
@@ -689,6 +712,7 @@ def test_plugin_credentials_change_reuses_course(web, classroom_plugin):
     assert web.manager.courses[course_id]["source"].endswith("token=NEW")
 
 
+@pytest.mark.integration
 def test_plugin_metadata_reaches_web_ui(web, classroom_plugin):
     _, _, body = web.request("GET", "/api/v1/config")
     assert json.loads(body)["resolvers"] == [
@@ -712,6 +736,7 @@ def test_plugin_metadata_reaches_web_ui(web, classroom_plugin):
     assert "fakeclass:course=7" in "\n".join(job["logs"])
 
 
+@pytest.mark.integration
 def test_cross_site_writes_are_rejected(web):
     payload = {"source": "lecture.mp4"}
     status, _, _ = web.request("POST", "/api/v1/jobs", payload, headers={"Origin": "https://evil.example"})
@@ -723,6 +748,7 @@ def test_cross_site_writes_are_rejected(web):
     assert len(web.captured) == 1
 
 
+@pytest.mark.integration
 def test_rebound_host_names_are_rejected(web, monkeypatch):
     status, _, _ = web.request("GET", "/api/v1/config", headers={"Host": f"attacker.example:{web.port}"})
     assert status == 403
@@ -735,6 +761,7 @@ def test_rebound_host_names_are_rejected(web, monkeypatch):
     assert status == 200
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize(
     "override",
     [
@@ -753,6 +780,7 @@ def test_invalid_job_options_fail_before_enqueuing(web, override):
     assert web.captured == []
 
 
+@pytest.mark.integration
 def test_malformed_requests_return_client_errors(web):
     assert web.request("GET", "/api/v1/jobs/probe?since=abc")[0] == 400
     assert web.request("POST", "/api/v1/jobs", raw="{not json")[0] == 400
@@ -799,6 +827,7 @@ def test_failed_followup_keeps_completed_course_usable(tmp_path, monkeypatch, id
     assert job.snapshot()["can_chat"]
 
 
+@pytest.mark.integration
 def test_large_files_are_streamed_with_exact_length(web):
     media = web.output / "media" / "lecture.mp4"
     media.parent.mkdir()
@@ -808,6 +837,7 @@ def test_large_files_are_streamed_with_exact_length(web):
     assert body == media.read_bytes()
 
 
+@pytest.mark.integration
 def test_web_passes_agent_provider_and_model(web, monkeypatch):
     from course2md import agents as agent
 
@@ -843,6 +873,7 @@ def test_web_passes_agent_provider_and_model(web, monkeypatch):
     assert status == 400 and "模型名称无效" in json.loads(body)["error"]
 
 
+@pytest.mark.integration
 def test_web_chooses_frame_selector_per_job(web, monkeypatch):
     monkeypatch.setenv("COURSE2MD_FRAME_SELECTOR", "classroom")
     _status, _headers, body = web.request("GET", "/api/v1/config")

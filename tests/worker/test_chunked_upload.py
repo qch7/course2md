@@ -71,6 +71,7 @@ def _digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+@pytest.mark.integration
 def test_a_file_over_the_proxy_limit_is_uploaded_in_parts(hub, video):
     digest = _digest(video)
     progress = []
@@ -83,6 +84,7 @@ def test_a_file_over_the_proxy_limit_is_uploaded_in_parts(hub, video):
     assert not hub.manager.queue.store.part_dir(digest).exists()
 
 
+@pytest.mark.integration
 def test_the_old_single_request_upload_would_have_been_rejected(hub, video, monkeypatch):
     """复现线上故障：整文件一次 PUT 超过代理限制。"""
     monkeypatch.setattr(worker_client, "UPLOAD_CHUNK_BYTES", 10 * SIZE)
@@ -90,6 +92,7 @@ def test_the_old_single_request_upload_would_have_been_rejected(hub, video, monk
         hub.transport.upload(video, _digest(video))
 
 
+@pytest.mark.integration
 def test_an_interrupted_upload_resumes_with_only_the_missing_parts(hub, video, monkeypatch):
     digest = _digest(video)
     real = HttpTransport._put_part
@@ -117,6 +120,7 @@ def test_an_interrupted_upload_resumes_with_only_the_missing_parts(hub, video, m
     assert hub.manager.queue.store.get_bytes(digest) == video.read_bytes()
 
 
+@pytest.mark.integration
 def test_a_part_that_fails_on_the_network_is_retried(hub, video, monkeypatch):
     import requests
 
@@ -137,6 +141,7 @@ def test_a_part_that_fails_on_the_network_is_retried(hub, video, monkeypatch):
     assert failures["left"] == 0
 
 
+@pytest.mark.integration
 def test_parts_the_hub_lost_before_assembly_are_sent_again(hub, video, monkeypatch):
     digest = _digest(video)
     store = hub.manager.queue.store
@@ -155,6 +160,7 @@ def test_parts_the_hub_lost_before_assembly_are_sent_again(hub, video, monkeypat
     assert state["dropped"]
 
 
+@pytest.mark.integration
 def test_content_that_does_not_match_the_digest_is_rejected(hub, video):
     wrong = digest_bytes(b"not this file")
     with pytest.raises(HubError, match="不符"):
@@ -163,6 +169,7 @@ def test_content_that_does_not_match_the_digest_is_rejected(hub, video):
     assert not hub.manager.queue.store.part_dir(wrong).exists()
 
 
+@pytest.mark.integration
 def test_an_old_hub_without_part_endpoints_gets_the_single_request_upload(hub, tmp_path, monkeypatch):
     """旧 Hub 没有分块接口：退回整文件上传（小于代理限制时仍然可用）。"""
     small = tmp_path / "small.bin"
@@ -179,6 +186,7 @@ def test_an_old_hub_without_part_endpoints_gets_the_single_request_upload(hub, t
         live.stop()
 
 
+@pytest.mark.integration
 def test_files_below_the_threshold_still_upload_in_one_request(hub, tmp_path):
     tiny = tmp_path / "tiny.bin"
     tiny.write_bytes(b"x" * 1000)
@@ -186,6 +194,7 @@ def test_files_below_the_threshold_still_upload_in_one_request(hub, tmp_path):
     assert [path for method, path in hub.log if method == "PUT"] == [f"/api/v1/worker/blobs/{_digest(tiny)}"]
 
 
+@pytest.mark.integration
 def test_the_worker_reports_upload_progress_to_the_hub(hub, video, tmp_path):
     """阶段做完后传几百 MB 要好几分钟：进度要告诉 Hub，界面才不会像卡住了。"""
     queue = hub.manager.queue
