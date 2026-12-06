@@ -110,6 +110,7 @@ def _wait(base, job_id, timeout=30):
     raise AssertionError("任务未结束")
 
 
+@pytest.mark.integration
 def test_remote_node_transcribes_and_files_return_to_hub(deployment):
     workers = {
         item["id"]: item for item in requests.get(f"{deployment.base}/api/v1/workers", timeout=5).json()["workers"]
@@ -161,6 +162,7 @@ def test_remote_node_transcribes_and_files_return_to_hub(deployment):
     assert not list(node_job.glob("*.md"))  # 顶层的两份笔记同样已清理
 
 
+@pytest.mark.integration
 def test_worker_endpoints_require_valid_token(deployment):
     bad = HttpTransport(deployment.base, "c2m_wrong")
     with pytest.raises(HubError, match="令牌"):
@@ -175,6 +177,7 @@ def test_worker_endpoints_require_valid_token(deployment):
         HttpTransport(deployment.base, deployment.token).touch_worker("")
 
 
+@pytest.mark.integration
 def test_token_api_creates_usable_tokens(deployment):
     response = requests.post(f"{deployment.base}/api/v1/workers", json={"name": "GPU 服务器"}, timeout=5)
     assert response.status_code == 200
@@ -201,6 +204,7 @@ def test_job_paths_round_trip_between_directories(tmp_path):
         from_job_refs({"x": "job://../escape"}, node)
 
 
+@pytest.mark.integration
 def test_existing_worker_input_is_refreshed_by_digest(deployment, tmp_path):
     root = tmp_path / "input"
     root.mkdir()
@@ -226,6 +230,7 @@ def test_existing_worker_input_is_refreshed_by_digest(deployment, tmp_path):
         transport.download(task.id, "frame.jpg", target)
 
 
+@pytest.mark.integration
 def test_followup_runs_on_another_node_with_current_workspace(deployment, tmp_path, monkeypatch):
     import json
 
@@ -278,6 +283,7 @@ def test_followup_runs_on_another_node_with_current_workspace(deployment, tmp_pa
         second.stop()
 
 
+@pytest.mark.integration
 def test_large_uploads_are_dropped_from_the_object_store_once_published(deployment, monkeypatch, tmp_path):
     from course2md.hub.api import worker as hub_worker
 
@@ -301,6 +307,7 @@ def test_large_uploads_are_dropped_from_the_object_store_once_published(deployme
     assert not deployment.manager.queue.store.exists(file_digest(video))
 
 
+@pytest.mark.integration
 def test_complete_retries_after_another_task_removed_the_same_blob(deployment, tmp_path):
     """两个任务上传了相同内容，先发布的那个删掉了对象库副本：后提交的节点重新上传后仍能成功。"""
     node = deployment.node
@@ -328,6 +335,7 @@ def test_complete_retries_after_another_task_removed_the_same_blob(deployment, t
         node._complete_with_retry(broken, "t", root, "w", {}, [], "")
 
 
+@pytest.mark.integration
 def test_a_downloaded_video_reaches_the_hub_in_parts_when_it_is_large(deployment, monkeypatch):
     """真实任务里视频走分块上传：Hub 上的文件与节点下载的完全一致，暂存分块不留残渣。"""
     from course2md.worker import client as worker_client
@@ -353,6 +361,7 @@ def test_a_downloaded_video_reaches_the_hub_in_parts_when_it_is_large(deployment
     assert not (store.root / ".uploads").exists() or not any((store.root / ".uploads").iterdir())
 
 
+@pytest.mark.integration
 def test_a_failed_upload_keeps_the_video_on_the_node_so_a_retry_does_not_download_it_again(deployment, monkeypatch):
     """上传失败时节点上的视频是唯一的副本：必须留着，重新运行时直接复用而不是再下载几百 MB。"""
     fetched = []
@@ -424,6 +433,28 @@ def _run_job(deployment, **options):
     return job
 
 
+@pytest.mark.integration
+def test_a_complete_lost_on_the_way_is_retried_instead_of_failing_the_stage(deployment, monkeypatch):
+    """提交在半路丢了（代理 502、连接重置），Hub 没收到：节点退避重试，而不是把做完的阶段判为失败。"""
+    real_complete, lost = HttpTransport.complete, []
+
+    def drop_first_request(self, task_id, *args, **kwargs):
+        if not lost:
+            lost.append(task_id)
+            raise requests.ConnectionError("Connection reset by peer")
+        return real_complete(self, task_id, *args, **kwargs)
+
+    monkeypatch.setattr(HttpTransport, "complete", drop_first_request)
+    response = requests.post(
+        f"{deployment.base}/api/v1/jobs",
+        timeout=10,
+        json={"source": "fake://course/1", "agent": "none", "proofread": False, "frames": False},
+    )
+    done = _wait(deployment.base, response.json()["id"])
+    assert done["status"] == "done", done["error"]
+    assert lost
+
+
 def _wait_for_task(deployment, job_id, stage, timeout=15):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -439,6 +470,7 @@ def _hub_video(deployment):
     return next(iter(deployment.hub_dir.rglob("lecture.mp4")), None)
 
 
+@pytest.mark.integration
 def test_both_videos_are_cleaned_after_organize_when_both_options_are_on(deployment):
     job = _run_job(deployment, delete_video=True, delete_node_video=True)
     cleanup = _wait_for_task(deployment, job["id"], "node_cleanup")
@@ -449,6 +481,7 @@ def test_both_videos_are_cleaned_after_organize_when_both_options_are_on(deploym
     assert "cleanup" in stages and "node_cleanup" in stages
 
 
+@pytest.mark.integration
 def test_the_hub_video_can_be_kept_while_the_node_copy_is_cleaned(deployment):
     job = _run_job(deployment, delete_video=False, delete_node_video=True)
     _wait_for_task(deployment, job["id"], "node_cleanup")
@@ -458,6 +491,7 @@ def test_the_hub_video_can_be_kept_while_the_node_copy_is_cleaned(deployment):
     assert "cleanup" not in stages
 
 
+@pytest.mark.integration
 def test_the_node_copy_is_kept_while_the_hub_video_is_cleaned(deployment):
     job = _run_job(deployment, delete_video=True, delete_node_video=False)
     _wait_for_task(deployment, job["id"], "cleanup")
@@ -466,15 +500,17 @@ def test_the_node_copy_is_kept_while_the_hub_video_is_cleaned(deployment):
     assert "node_cleanup" not in [task["stage"] for task in deployment.manager.queue.tasks_for_job(job["id"])]
 
 
+@pytest.mark.integration
 def test_nothing_is_cleaned_when_the_job_stops_before_organize(deployment):
     job = _run_job(deployment, delete_video=True, delete_node_video=True, until="download")
-    time.sleep(0.5)
-    assert _hub_video(deployment).read_bytes() == b"video"  # 还要继续处理，视频都留着
-    assert (deployment.node_dir / job["id"] / "media" / "lecture.mp4").is_file()
+    # 清理任务在课次标记完成之前同步派出，所以此时的任务清单已是最终结果：没有清理任务，视频就不会被删
     stages = [task["stage"] for task in deployment.manager.queue.tasks_for_job(job["id"])]
     assert "cleanup" not in stages and "node_cleanup" not in stages
+    assert _hub_video(deployment).read_bytes() == b"video"  # 还要继续处理，视频都留着
+    assert (deployment.node_dir / job["id"] / "media" / "lecture.mp4").is_file()
 
 
+@pytest.mark.integration
 def test_stages_that_do_not_read_the_video_are_not_given_it_as_an_input(deployment, tmp_path):
     """转写结果里带着视频路径，但校对、整理不需要视频：不能为它们把几百 MB 从 Hub 取一遍。"""
     queue = deployment.manager.queue
@@ -557,6 +593,7 @@ def test_a_changed_large_file_is_skipped_when_the_hub_already_has_the_same_conte
     assert [call.args[1] for call in node.http.remote_digest.call_args_list] == ["media/lecture.mp4"]
 
 
+@pytest.mark.integration
 def test_later_stages_do_not_upload_the_video_again(deployment, monkeypatch):
     """转写结果里带着视频路径：校对、整理在缓存着视频的节点上运行时，不能把几百 MB 的视频再传一遍。"""
     from importlib import import_module
@@ -580,6 +617,7 @@ def test_later_stages_do_not_upload_the_video_again(deployment, monkeypatch):
     assert uploads.count("lecture.mp4") == 1  # 只有下载阶段上传过
 
 
+@pytest.mark.integration
 def test_rerunning_the_download_does_not_upload_a_video_the_hub_already_has(deployment, monkeypatch):
     """重新运行下载阶段：节点上缓存着视频要补传，但先问 Hub，已有同一份内容就不传。"""
     from course2md.worker import client as worker_client
@@ -616,6 +654,7 @@ def test_rerunning_the_download_does_not_upload_a_video_the_hub_already_has(depl
     assert _hub_video(deployment).read_bytes() == b"video"
 
 
+@pytest.mark.integration
 def test_the_hub_reports_the_digest_of_a_task_file_without_sending_it(deployment):
     queue = deployment.manager.queue
     root = deployment.hub_dir / "digest-job"

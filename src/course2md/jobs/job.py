@@ -84,6 +84,34 @@ class Job:
             self._log_count += 1
             del self.logs[:-500]
 
+    def busy(self) -> bool:
+        """排队、运行中或还有待处理的追问：产物随时可能被改写，不能导出或被导入覆盖。"""
+        with self._lock:
+            return self.status in ACTIVE_STATUSES or bool(self.pending_messages)
+
+    def transferable(self) -> bool:
+        """可以打包导出或推送给对端：没有在处理、没在回收站，任务目录还在。"""
+        return self.deleted_at is None and not self.busy() and self.out_dir.is_dir()
+
+    def log_progress(self, stage: str, scale: float, text: str) -> bool:
+        """按（阶段，十分位）去重记一条进度日志，避免高频进度刷屏；记下时返回 True。"""
+        bucket = (stage, int(scale * 10))
+        with self._lock:
+            if not text or bucket == self._log_bucket:
+                return False
+            self._log_bucket = bucket
+            self.log(f"{stage} · {text}")
+            return True
+
+    def offsets(self) -> tuple[int, int]:
+        """（累计日志条数，最新事件序号）：落库后恢复，网页按它们增量拉取，重启后编号不能回退。"""
+        with self._lock:
+            return self._log_count, self._event_seq
+
+    def restore_offsets(self, log_offset: int, event_offset: int) -> None:
+        with self._lock:
+            self._log_count, self._event_seq = log_offset, event_offset
+
     def emit(self, event: dict) -> None:
         with self._lock:
             self._event_seq += 1

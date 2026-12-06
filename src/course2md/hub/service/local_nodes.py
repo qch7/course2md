@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from ...core.accounts import LOCAL_USER, User
+from ...errors import InvalidRequest
 from ...jobs.manager import JobManager
 from ..access import Forbidden, NotFound
 from .workers import require_queue
@@ -13,14 +14,14 @@ from .workers import require_queue
 def _require_local_nodes(manager: JobManager, user: User):
     if not user.is_admin:
         raise Forbidden("只有管理员可以管理本机节点")
-    nodes = getattr(manager, "local_nodes", None)
+    nodes = manager.local_nodes
     if nodes is None:
         raise NotFound("当前实例没有本机节点（纯 Hub 模式），请以 course2md server --with-node 启动")
     return nodes
 
 
 def list_local_nodes(manager: JobManager, user: User = LOCAL_USER) -> dict[str, Any]:
-    nodes = getattr(manager, "local_nodes", None)
+    nodes = manager.local_nodes
     if not user.is_admin or nodes is None:
         return {"nodes": [], "can_manage": False, "available_capabilities": []}
     return {"nodes": nodes.list_nodes(), "can_manage": True, "available_capabilities": nodes.available_capabilities()}
@@ -33,7 +34,7 @@ def _capability_list(value: Any) -> list[str] | None:
         return [item.strip() for item in value.split(",") if item.strip()]
     if isinstance(value, (list, tuple)):
         return [str(item) for item in value]
-    raise ValueError("capabilities 必须是能力名称列表")
+    raise InvalidRequest("capabilities 必须是能力名称列表")
 
 
 def create_local_node(manager: JobManager, body: dict[str, Any], user: User = LOCAL_USER) -> dict[str, Any]:

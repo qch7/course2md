@@ -235,6 +235,29 @@ class LocalFileStore(StoreMixin):
         shutil.rmtree(directory, ignore_errors=True)
         return actual
 
+    def assemble_to(self, digest: str, count: int, target: Path) -> str:
+        """把分块 0…count-1 拼到 target，不写入对象库，返回实际摘要；无论结果如何都清掉分块。
+
+        给只用一次的上传（课程产物包）用：拼好的文件不进对象库，也就不会碰到别人按内容去重
+        存进来的同一份对象，调用方处理完 target 自行删除。
+        """
+        directory = self.part_dir(digest)
+        have = self.list_parts(digest)
+        missing = [index for index in range(count) if index not in have]
+        if missing:
+            raise MissingParts(missing)
+        hasher = hashlib.sha256()
+        reader = _PartsReader([directory / str(index) for index in range(count)])
+        try:
+            with target.open("wb") as output:
+                for block in iter(lambda: reader.read(1024 * 1024), b""):
+                    hasher.update(block)
+                    output.write(block)
+        finally:
+            reader.close()
+            shutil.rmtree(directory, ignore_errors=True)
+        return hasher.hexdigest()
+
     def prune_uploads(self, max_age_seconds: float, now: float | None = None) -> int:
         """清理长时间没有新分块的暂存目录（上传中断后不再续传的残留），返回清理的个数。"""
         base = self.root / UPLOAD_DIR

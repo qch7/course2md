@@ -78,6 +78,20 @@ def test_artifact_kind_and_version_are_checked():
         load_artifact({"kind": "video"})
 
 
+def test_older_artifact_versions_stay_readable(monkeypatch):
+    """提升 ARTIFACT_VERSION 后，旧版本的阶段缓存与产物包仍能读出（由 from_dict 升级），更旧的才拒绝。"""
+    from course2md.stages import artifacts
+
+    data = Notes(detailed=Path("d.md"), brief=Path("b.md")).to_dict()
+    monkeypatch.setattr(artifacts, "ARTIFACT_VERSION", data["version"] + 1)
+    assert load_artifact(data) == Notes(detailed=Path("d.md"), brief=Path("b.md"))
+    monkeypatch.setattr(artifacts, "MIN_ARTIFACT_VERSION", data["version"] + 1)
+    with pytest.raises(ValueError, match="过旧"):
+        load_artifact(data)
+    with pytest.raises(ValueError, match="版本"):
+        load_artifact({**data, "version": "1"})
+
+
 def test_frame_selector_survives_queue_serialization_and_changes_cache_keys(tmp_path):
     from course2md.stages.artifacts import OrganizeInput
     from course2md.stages.codec import options_from_dict, options_to_dict
@@ -99,6 +113,18 @@ def test_frame_selector_survives_queue_serialization_and_changes_cache_keys(tmp_
     assert requires_for("frames", options) == ["frames:decode", "frame-selector:last-two", PROTOCOL_CAPABILITY]
     assert requires_for("organize", options, inputs) == ["llm-api", "frame-selector:last-two", PROTOCOL_CAPABILITY]
     assert requires_for("organize", options, OrganizeInput(transcript, [])) == ["llm-api", PROTOCOL_CAPABILITY]
+
+
+def test_options_from_a_newer_hub_ignore_unknown_nested_fields(tmp_path):
+    """Hub 给嵌套配置加了字段而节点还是旧版本：忽略新字段照常执行，而不是每个任务都 TypeError。"""
+    from course2md.stages.codec import options_from_dict, options_to_dict
+
+    payload = options_to_dict(JobOptions("local", tmp_path))
+    for section in ("asr", "llm", "agent"):
+        payload[section]["added_in_a_later_version"] = 1
+    payload["also_new"] = True
+    options = options_from_dict(payload)
+    assert options.asr == JobOptions("local", tmp_path).asr
 
 
 def test_select_primary_prefers_marked_then_view_one():

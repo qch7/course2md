@@ -22,6 +22,7 @@ from ...config import (
     find_model,
 )
 from ...core.accounts import LOCAL_USER, User
+from ...errors import InvalidRequest
 from ...jobs.manager import JobManager
 from ...resolvers import (
     available,
@@ -32,9 +33,7 @@ from .common import has_local_node
 
 def _node_capabilities(manager: JobManager, user: User) -> list[tuple[str, set[str]]]:
     """能为该用户领取任务的在线节点及其能力，供网页列出“整个计算服务”实际能做的事。"""
-    queue = getattr(manager, "queue", None)
-    if queue is None:
-        return []
+    queue = manager.queue
     return [
         (item["name"] or item["id"], set(item["capabilities"]))
         for item in queue.workers()
@@ -103,7 +102,7 @@ def config_payload(manager: JobManager, user: User = LOCAL_USER) -> dict:
         "frame_selectors": [asdict(info) for info in available_selectors()],
         "delete_video": default_delete_video(),
         "delete_node_video": default_delete_node_video(),
-        "startup_warnings": getattr(manager, "warnings", []),
+        "startup_warnings": manager.warnings,
         "formats": ["srt", "vtt", "txt", "md", "json"],
         "devices": ["cuda", "cpu"],
         "agents": agents,
@@ -126,9 +125,9 @@ def resolve_frame_selector(manager: JobManager, requested: object) -> str:
     if requested is None or requested == "":
         return default_frame_selector()
     if not isinstance(requested, str) or not NAME_PATTERN.fullmatch(requested):
-        raise ValueError("画面筛选策略名称无效")
+        raise InvalidRequest("画面筛选策略名称无效")
     # 服务器上策略插件可以只装在计算节点，由 frame-selector:<名称> 能力派发；本地应用要求本机已安装
     if not server_mode(manager) and requested not in {info.name for info in available()}:
         names = "、".join(info.name for info in available())
-        raise ValueError(f"未安装画面筛选策略「{requested}」，可选 {names}")
+        raise InvalidRequest(f"未安装画面筛选策略「{requested}」，可选 {names}")
     return requested

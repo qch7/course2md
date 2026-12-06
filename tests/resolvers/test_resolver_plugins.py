@@ -73,7 +73,7 @@ def test_invalid_plugins_are_reported_without_breaking_others(plugins):
     errors = "\n".join(resolvers.load_errors())
     assert "接口版本 99" in errors
     assert "name 须为" in errors
-    assert "已被其它解析器使用" in errors
+    assert "不能覆盖内置名称「local」" in errors
     assert "缺少依赖 somepackage" in errors
     assert "missing_attribute" in errors
 
@@ -129,3 +129,11 @@ def test_pipeline_uses_plugin_primary_flag(plugins, tmp_path, monkeypatch):
     monkeypatch.setattr(media_stage.audio_mod, "read_wav", lambda wav: None)
     result = pipeline.run_job(JobOptions(source="fake", out_dir=tmp_path / "out", ai=False))
     assert result.primary_media == "2"
+
+
+def test_plugins_sharing_a_name_are_all_disabled(plugins):
+    """同名插件全部停用，与其它扩展点一致，而不是按安装顺序留下先加载的那个。"""
+    plugins("ClassroomResolver", "ClassroomTwinResolver")
+    assert [info.name for info in resolvers.available()] == ["local"]
+    errors = resolvers.load_errors()
+    assert sum("多个插件声明了名称「fakeclass」" in item for item in errors) == 2

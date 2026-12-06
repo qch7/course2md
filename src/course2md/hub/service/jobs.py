@@ -14,6 +14,7 @@ from ...config import (
     default_agent,
 )
 from ...core.accounts import LOCAL_USER, User
+from ...errors import InvalidRequest
 from ...jobs.job import ACTIVE_STATUSES, Job
 from ...jobs.manager import JobManager
 from ...jobs.records import CourseView
@@ -84,10 +85,10 @@ def send_message(manager: JobManager, job_id: str, body: dict, user: User = LOCA
         raise NotFound("课程不存在")
     text = body.get("text")
     if not isinstance(text, str) or not text.strip():
-        raise ValueError("请填写要提问或修改的内容")
+        raise InvalidRequest("请填写要提问或修改的内容")
     request_id = body.get("id") or uuid.uuid4().hex
     if not isinstance(request_id, str) or not re.fullmatch(r"[\w-]{1,100}", request_id):
-        raise ValueError("请求编号无效，请重新发送")
+        raise InvalidRequest("请求编号无效，请重新发送")
     manager.send(job, text.strip(), request_id)
     return {"job": job.snapshot()}
 
@@ -103,9 +104,7 @@ def cancel_job(manager: JobManager, job_id: str, user: User = LOCAL_USER) -> dic
 def job_tasks(manager: JobManager, job_id: str, user: User = LOCAL_USER) -> list[dict]:
     """任务各阶段的执行记录（节点、状态、耗时、摘要与中间产物），不含选项与输入。"""
     job = get_job(manager, job_id, user)
-    queue = getattr(manager, "queue", None)
-    if queue is None:
-        return []
+    queue = manager.queue
     hidden = ("payload", "cache_key")
     root = job.out_dir.resolve()
     return [
@@ -128,7 +127,7 @@ def _rerun_until(body: dict, saved: str, from_stage: str) -> str:
     )
     until = parse_until(body.get("until"), default=kept)
     if STAGE_ORDER.index(until) < STAGE_ORDER.index(from_stage):
-        raise ValueError("until 不能早于 from_stage")
+        raise InvalidRequest("until 不能早于 from_stage")
     return until
 
 
@@ -138,12 +137,12 @@ def rerun_job(manager: JobManager, job_id: str, body: dict, user: User = LOCAL_U
     job = get_job(manager, job_id, user)
     from_stage = body.get("from_stage") or "organize"
     if from_stage not in STAGE_ORDER:
-        raise ValueError(f"from_stage 可选 {', '.join(STAGE_ORDER)}")
+        raise InvalidRequest(f"from_stage 可选 {', '.join(STAGE_ORDER)}")
     with manager.locked():
         if job.status in ACTIVE_STATUSES:
-            raise ValueError(f"「{job.title}」正在整理中，请等待当前任务完成")
+            raise InvalidRequest(f"「{job.title}」正在整理中，请等待当前任务完成")
         if job.options is None:
-            raise ValueError("这个任务没有保存运行设置，请重新创建任务")
+            raise InvalidRequest("这个任务没有保存运行设置，请重新创建任务")
         options = job.options
         until = _rerun_until(body, options.until, from_stage)
         if any(key in body for key in ("agent", "agent_provider", "agent_model")):
@@ -151,15 +150,15 @@ def rerun_job(manager: JobManager, job_id: str, body: dict, user: User = LOCAL_U
 
             provider, model = body.get("agent_provider"), body.get("agent_model")
             if not all(value is None or isinstance(value, str) for value in (provider, model)):
-                raise ValueError("Agent 提供商与模型必须是文字")
+                raise InvalidRequest("Agent 提供商与模型必须是文字")
             try:
                 agent = default_agent(body.get("agent", options.agent.preset or "none"), provider=provider, model=model)
             except AgentError as exc:
-                raise ValueError(str(exc)) from None
+                raise InvalidRequest(str(exc)) from None
             if server_mode(manager) and not user.is_admin and agent.command:
                 raise Forbidden("服务器上不能运行自定义整理命令，请选择 dsh、codex 或内置整理")
             if agent.preset and not agent.resolved_command() and not server_mode(manager):
-                raise ValueError(f"找不到 {agent.preset}，请安装对应 CLI 或检查启动路径配置")
+                raise InvalidRequest(f"找不到 {agent.preset}，请安装对应 CLI 或检查启动路径配置")
             options = replace(options, agent=agent)
             job.agent = agent.preset or ("custom" if agent.command else "builtin")
             job.agent_model = agent.label

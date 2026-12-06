@@ -68,3 +68,20 @@ def test_reparse_without_sessions_keeps_saved_sessions(tmp_path):
         assert again.get("term_start") == "2026-01-01"
     finally:
         manager.close()
+
+
+def test_a_job_is_transferable_only_when_idle_present_and_not_trashed(tmp_path):
+    """导出、推送与导入覆盖共用同一个判断，不再各写一份条件。"""
+    from course2md.jobs.job import Job
+
+    job = Job(id="j", source="x", title="课", out_dir=tmp_path, status="done")
+    assert job.transferable() and not job.busy()
+    job.pending_messages = 1
+    assert job.busy() and not job.transferable()
+    job.pending_messages, job.status = 0, "running"
+    assert job.busy() and not job.transferable()
+    job.status, job.deleted_at = "done", 1.0
+    assert not job.busy() and not job.transferable()
+    job.deleted_at = None
+    missing = Job(id="m", source="x", title="课", out_dir=tmp_path / "gone", status="done")
+    assert not missing.transferable()

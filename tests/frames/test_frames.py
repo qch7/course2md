@@ -235,3 +235,36 @@ def test_explicit_timestamps_use_same_frames_either_way(video, monkeypatch):
     monkeypatch.setattr(frames_module, "SEEK_MIN_GAP", 0.0)
     sparse = [ts for ts, _frame in _sample(video, 1.0, wanted, strict=True)]
     assert dense == sparse == pytest.approx([0.0, 3.3, 7.1, 11.9])
+
+
+def test_select_changes_filters_short_gaps():
+    from course2md.frames.sampling import select_changes
+
+    stamps = [0, 5, 10, 15, 20, 25, 30]
+    diffs = [0, 9, 0, 50, 0, 0]
+    # 10s 变化但离首帧不足 15s → 丢；25s 离上一张只有 5s → 丢
+    assert select_changes(stamps, diffs, threshold=8, min_gap=15) == [0, 20]
+
+
+def test_select_changes_respects_max_frames():
+    from course2md.frames.sampling import select_changes
+
+    stamps = list(range(0, 200, 5))
+    diffs = [50.0] * (len(stamps) - 1)
+    assert len(select_changes(stamps, diffs, threshold=8, min_gap=15, max_frames=3)) == 3
+    assert (
+        select_changes(
+            [],
+            [],
+        )
+        == []
+    )
+
+
+def test_frame_index_written(tmp_path):
+    from course2md.frames.sampling import Frame, write_index
+
+    frames = [Frame(226, tmp_path / "00-03-46.jpg"), Frame(690, tmp_path / "00-11-30.jpg")]
+    path = write_index(frames, tmp_path / "index.md")
+    text = path.read_text(encoding="utf-8")
+    assert "00:03:46" in text and "00-03-46.jpg" in text

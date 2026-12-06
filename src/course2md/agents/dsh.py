@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
 
-from ..util.proc import NO_WINDOW
+from ..util.proc import NO_WINDOW, agent_env
 from .api import AgentConfig, AgentPreset, AgentRequest, Invocation, split_command
 
 DSH_DEFAULT_ROOTS = (r"C:\Program Files\DeepSeek Harness",)
@@ -210,7 +210,7 @@ class DshPreset(AgentPreset):
         prefix = dsh_prefix()
         if not prefix:
             return None
-        environment = {**os.environ, **_electron_env(prefix)}
+        environment = agent_env(_electron_env(prefix))
         try:
             dump = subprocess.run(
                 [*prefix, "--profile", "headless", "--dump-config"],

@@ -101,15 +101,22 @@ def apply_corrections(segments: list[Segment], entries: list[dict]) -> tuple[lis
 
 
 def proofread(
-    segments: list[Segment], title: str, cfg: LlmConfig, client: ChatClient | None = None, progress: Progress = _noop
+    segments: list[Segment],
+    title: str,
+    cfg: LlmConfig,
+    client: ChatClient | None = None,
+    progress: Progress = _noop,
+    check_cancel: Callable[[], None] | None = None,
 ) -> ProofreadResult:
-    """校对整份转写稿，只接受能对上原文的改动。"""
+    """校对整份转写稿，只接受能对上原文的改动。check_cancel 在每段请求前调用，取消时由它抛出异常。"""
     client = client or ChatClient(cfg)
     chunks = _chunk(segments, limit=max(2000, min(cfg.chunk_chars, 8000)))
     result: list[Segment] = []
     changed = rejected = 0
 
     for index, chunk in enumerate(chunks, 1):
+        if check_cancel is not None:
+            check_cancel()
         progress(
             0.1 + 0.85 * index / max(len(chunks), 1), f"校对第 {index}/{len(chunks)} 段（{hhmmss(chunk[0].start)} 起）"
         )

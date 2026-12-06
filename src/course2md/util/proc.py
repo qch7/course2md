@@ -8,12 +8,31 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from collections.abc import Mapping
+
+# Agent CLI 读的是课程内容生成的提示词，可能被注入指令；它不需要本程序的这些密钥，
+# 也就不应在环境变量里看到。与 config.schema 中标为 secret 的配置项保持一致（tests/util 校验）。
+PRIVATE_ENV = frozenset(
+    {
+        "COURSE2MD_API_KEY",
+        "COURSE2MD_SECRET_KEY",
+        "COURSE2MD_DATABASE_URL",
+        "COURSE2MD_WORKER_TOKEN",
+    }
+)
 
 # 传给 subprocess 的 creationflags
 if sys.platform == "win32":
     NO_WINDOW: int = subprocess.CREATE_NO_WINDOW
 else:
     NO_WINDOW = 0
+
+
+def agent_env(extra: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Agent CLI 子进程的环境变量：继承当前环境，去掉本程序的密钥，再叠加预设给出的变量。"""
+    environment = {name: value for name, value in os.environ.items() if name.upper() not in PRIVATE_ENV}
+    environment.update(extra or {})
+    return environment
 
 
 def kill_tree(process: subprocess.Popen) -> None:

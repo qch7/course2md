@@ -31,6 +31,9 @@ from .runner import WorkerRunner
 # 超过这个大小的文件分块上传。每块 32 MB，远低于常见反向代理对单个请求体的限制（Cloudflare 免费版 100 MB）
 UPLOAD_CHUNK_BYTES = 32 * 1024 * 1024
 UPLOAD_PART_ATTEMPTS = 3
+# 提交结果遇到网络错误或 5xx 时的尝试次数。退避共约 30 秒，期间心跳线程照常续约；
+# Hub 对同一份结果的重复提交按成功返回，所以响应丢失后重试是安全的
+COMPLETE_ATTEMPTS = 6
 DOWNLOAD_BLOCK_BYTES = 64 * 1024
 DOWNLOAD_ATTEMPTS = 5  # 传输中断后的重试次数，每次用 Range 续传
 DOWNLOAD_TIMEOUT = (15, 120)  # (连接, 读取)：读取按每次等待数据计，不是整个下载的时限
@@ -68,6 +71,10 @@ class AuthError(HubError):
     """节点令牌无效或已停用，应停止重试并提示重新生成令牌。"""
 
 
+class HubUnavailable(HubError):
+    """Hub 或它前面的代理返回 5xx：通常是暂时的（重启、代理断流），可以稍后重试。"""
+
+
 class HttpTransport:
     def __init__(self, hub: str, token: str, timeout: float = 30.0, session: requests.Session | None = None) -> None:
         self.base = hub.rstrip("/") + "/"
@@ -86,6 +93,8 @@ class HttpTransport:
             raise LeaseLost(_detail(response))
         if response.status_code == 401:
             raise AuthError("节点令牌无效或已停用，请在 Hub 的计算服务页重新生成")
+        if response.status_code >= 500:
+            raise HubUnavailable(f"Hub 返回 {response.status_code}：{_detail(response)}")
         if response.status_code >= 400:
             raise HubError(f"Hub 返回 {response.status_code}：{_detail(response)}")
         return response.json() if response.content else None
@@ -413,22 +422,20 @@ class RemoteWorker(WorkerRunner):
     def finish(self, task: ClaimedTask, output: Any) -> Any:
         return output
 
-    def execute(self, task: ClaimedTask) -> None:
-        # 让 complete 携带上传的文件清单：包装 transport.complete
-        root = self.job_dir(task)
-        original = self.http.complete
-        self._active_job_id = task.job_id
+    def submit(self, task: ClaimedTask, output: Any, warnings: list[str], model: str) -> None:
+        """先上传本阶段写出或改动的文件，再连同文件清单提交，网络抖动时重试。"""
         declared = STAGE_TYPES.get(task.stage)
         backfill = declared is not None and declared.produces_media
+        self._complete_with_retry(
+            self.http.complete, task.id, self.job_dir(task), self.worker_id, output, warnings, model, backfill
+        )
 
-        def complete(task_id: str, worker_id: str, output: Any, warnings=None, model: str = "") -> str:
-            return self._complete_with_retry(original, task_id, root, worker_id, output, warnings, model, backfill)
-
-        self.transport.complete = complete  # type: ignore[method-assign]
+    def execute(self, task: ClaimedTask) -> None:
+        root = self.job_dir(task)
+        self._active_job_id = task.job_id
         try:
             super().execute(task)
         finally:
-            self.transport.complete = original  # type: ignore[method-assign]
             self._before.pop(task.id, None)
             self._fetched.pop(task.id, None)
             # 视频在节点上缓存到缓存期结束：失败后重试、同一节点接着做转写或抽帧都不必再传几百 MB。
@@ -447,9 +454,11 @@ class RemoteWorker(WorkerRunner):
         model: str,
         backfill: bool = False,
     ) -> str:
-        """上传本阶段的文件并提交；Hub 说文件尚未上传时重新上传再提交一次。
+        """上传本阶段的文件并提交。
 
-        另一个任务提交了相同内容时，Hub 发布后会立即删除对象库里的上传副本，晚到的提交就会遇到这种情况。
+        - Hub 说文件尚未上传时重新上传再提交一次：另一个任务提交了相同内容时，Hub 发布后会立即删除
+          对象库里的上传副本，晚到的提交就会遇到这种情况；
+        - 网络错误或 5xx 时退避重试，阶段已经做完，不能因为一次抖动就判为失败。
         """
         refs = to_job_refs(output, root)
 
@@ -469,13 +478,20 @@ class RemoteWorker(WorkerRunner):
 
         referenced = set(job_refs(refs))
         files = self.upload_outputs(task_id, root, report, referenced, backfill)
-        try:
-            return complete(task_id, worker_id, refs, warnings, model, files=files)
-        except HubError as exc:
-            if "尚未上传" not in str(exc):
-                raise
-            files = self.upload_outputs(task_id, root, report, referenced, backfill)
-            return complete(task_id, worker_id, refs, warnings, model, files=files)
+        reuploaded, failures = False, 0
+        while True:
+            try:
+                return complete(task_id, worker_id, refs, warnings, model, files=files)
+            except (requests.RequestException, HubUnavailable):
+                failures += 1
+                if failures >= COMPLETE_ATTEMPTS:
+                    raise
+                time.sleep(min(2.0 ** (failures - 1), 16.0))
+            except HubError as exc:
+                if reuploaded or "尚未上传" not in str(exc):
+                    raise
+                reuploaded = True
+                files = self.upload_outputs(task_id, root, report, referenced, backfill)
 
     @staticmethod
     def _cleanup_temp(root: Path, keep: tuple[str, ...] = ()) -> None:
@@ -598,6 +614,7 @@ __all__ = [
     "AuthError",
     "HttpTransport",
     "HubError",
+    "HubUnavailable",
     "ProtocolMismatch",
     "RemoteWorker",
     "mismatch_message",

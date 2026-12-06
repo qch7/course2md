@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import queue
 import threading
 from pathlib import Path
 
@@ -17,18 +16,9 @@ from course2md.jobs import manager as server
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def _manager(root: Path):
-    manager = server.JobManager.__new__(server.JobManager)
-    manager.jobs, manager.courses, manager.warnings = {}, {}, []
-    manager._queue = queue.Queue()
-    manager._lock = threading.RLock()
-    manager.store = server.WorkspaceStore(root / ".course2md" / "workspace.sqlite3")
-    return manager
-
-
 @pytest.fixture
-def client(tmp_path):
-    manager = _manager(tmp_path)
+def client(tmp_path, idle_manager):
+    manager = idle_manager(tmp_path)
     job = server.Job(id="probe", source="local", title="probe", out_dir=tmp_path)
     manager.jobs[job.id] = job
     app = create_app(manager)

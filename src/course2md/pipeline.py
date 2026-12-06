@@ -8,7 +8,6 @@
 
 from __future__ import annotations
 
-import json
 import threading
 import time
 from dataclasses import dataclass, field
@@ -36,6 +35,7 @@ from .stages import (
 from .stages.base import Progress, noop_progress
 from .stages.options import JobOptions
 from .stages.registry import PIPELINE_STAGES, stage_label
+from .util.jsonfile import write_json_atomic
 from .util.text import ensure_dir
 
 __all__ = ["JobResult", "run_job", "run_stages"]
@@ -203,7 +203,8 @@ def run_job(
         "timings": result.timings,
     }
     manifest_path = options.out_dir / "job.json"
-    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    # Hub 与网页随时会读 job.json，原子替换才不会读到写了一半的内容
+    write_json_atomic(manifest_path, manifest)
     ctx.check()
     # 提前停下说明用户还要继续处理这些视频，只有走完整条流水线才清理
     if (options.delete_video or options.delete_node_video) and options.until == PIPELINE_STAGES[-1]:
@@ -215,7 +216,7 @@ def run_job(
         manifest["deleted_media"] = [str(path) for path in result.deleted_media]
         manifest["warnings"] = result.warnings
         try:
-            manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            write_json_atomic(manifest_path, manifest)
         except OSError as exc:
             result.warnings.append(f"笔记已保存，清理结果记录失败（{exc}）")
     if options.until == PIPELINE_STAGES[-1]:

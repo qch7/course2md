@@ -13,15 +13,12 @@ from ..access import Forbidden, NotFound, server_mode
 def _require_hub_links(manager: JobManager, user: User):
     if not user.is_admin:
         raise Forbidden("只有管理员可以管理对外连接的 Hub")
-    links = getattr(manager, "hub_links", None)
-    if links is None:
-        raise NotFound("当前实例未启用对外节点连接")
-    return links
+    return manager.hub_links
 
 
 def list_hub_links(manager: JobManager, user: User = LOCAL_USER) -> dict[str, Any]:
-    links = getattr(manager, "hub_links", None)
-    if not user.is_admin or links is None:
+    links = manager.hub_links
+    if not user.is_admin:
         return {
             "links": [],
             "can_manage": False,

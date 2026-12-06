@@ -30,6 +30,14 @@ class Course2mdError(RuntimeError):
         Course2mdError.registry[cls.__name__] = cls
 
 
+class InvalidRequest(Course2mdError, ValueError):
+    """用户提交的参数、文件或操作当前无法执行，消息说明原因与下一步；Hub 接口映射为 400。
+
+    同时继承 ValueError：已有的 ``except ValueError`` 照常接住，迁移可以逐步进行。
+    新代码表示“用户输入有误”时用它，裸 ValueError 留给程序缺陷。
+    """
+
+
 def rebuild_error(error_type: str, message: str) -> Exception | None:
     """按类名还原异常；未登记的类型返回 None，由调用方决定兜底类型。"""
     cls = Course2mdError.registry.get(error_type) or _BUILTIN.get(error_type)

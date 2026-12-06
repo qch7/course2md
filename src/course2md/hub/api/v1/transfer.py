@@ -14,7 +14,8 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
-from ....jobs.bundle import MAX_BUNDLE_BYTES
+from ....errors import InvalidRequest
+from ....jobs.bundle import MAX_BUNDLE_BYTES, ImportSummary
 from ... import responses as r
 from ... import service
 from ...schemas import (
@@ -24,7 +25,7 @@ from ...schemas import (
     TransferPullRequest,
     TransferPushRequest,
 )
-from ..chunked import assemble_object, list_parts_payload, receive_part, require_chunk_store
+from ..chunked import assemble_file, list_parts_payload, receive_part, require_chunk_store
 from .deps import CurrentUser, get_manager
 
 router = APIRouter()
@@ -100,9 +101,7 @@ async def import_bundle(
     user: CurrentUser,
     conflict: str = Query("skip", description="冲突处理：skip（跳过）、overwrite（覆盖）、copy（另存副本）"),
     out_dir: str | None = Query(None, description="本地模式可选输出根目录"),
-) -> dict[str, Any]:
-    from ....jobs.bundle import MAX_BUNDLE_BYTES
-
+) -> ImportSummary:
     fd, tmp_name = tempfile.mkstemp(prefix="c2m-upload-", suffix=".c2m.zip")
     tmp_path = Path(tmp_name)
     total = 0
@@ -113,10 +112,10 @@ async def import_bundle(
                     continue
                 total += len(chunk)
                 if total > MAX_BUNDLE_BYTES:
-                    raise ValueError(f"产物包大小超过上限（{MAX_BUNDLE_BYTES // (1024 * 1024)} MB）")
+                    raise InvalidRequest(f"产物包大小超过上限（{MAX_BUNDLE_BYTES // (1024 * 1024)} MB）")
                 output.write(chunk)
         if total == 0:
-            raise ValueError("上传的产物包为空")
+            raise InvalidRequest("上传的产物包为空")
         return await asyncio.to_thread(
             service.import_bundle_file,
             get_manager(request),
@@ -164,27 +163,24 @@ async def upload_bundle_part(
     summary="拼接已上传的分块并导入课程产物包",
     response_model=r.BundleImportResponse,
 )
-async def assemble_bundle(
+def assemble_bundle(
     digest: str,
     body: BundlePartsBody,
     request: Request,
     user: CurrentUser,
     conflict: str = Query("skip", description="冲突处理：skip（跳过）、overwrite（覆盖）、copy（另存副本）"),
     out_dir: str | None = Query(None, description="本地模式可选输出根目录"),
-) -> dict[str, Any]:
+) -> ImportSummary:
+    # 同步路由：拼接、哈希最大 512 MB 的文件在线程池里进行，不挡住事件循环上节点的心跳与续约
     manager = get_manager(request)
     store = _chunk_store(request)
-    assemble_object(store, digest, body.parts, max_total_bytes=MAX_BUNDLE_BYTES)
-
     fd, tmp_name = tempfile.mkstemp(prefix="c2m-bundle-upload-", suffix=".c2m.zip")
     os.close(fd)
     tmp_path = Path(tmp_name)
     try:
-        store.copy_to(digest, tmp_path)
-        store.delete(digest)  # 产物包基本不会重用，拼完就从对象库里挪走，避免白占空间
-        return await asyncio.to_thread(
-            service.import_bundle_file, manager, tmp_path, user=user, conflict=conflict, out_dir=out_dir
-        )
+        # 直接拼到临时文件，不经过对象库：产物包只用一次，也不能借摘要取用或删掉别人存进去的对象
+        assemble_file(store, digest, body.parts, tmp_path, max_total_bytes=MAX_BUNDLE_BYTES)
+        return service.import_bundle_file(manager, tmp_path, user=user, conflict=conflict, out_dir=out_dir)
     finally:
         tmp_path.unlink(missing_ok=True)
 

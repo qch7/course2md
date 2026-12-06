@@ -18,12 +18,13 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .. import __version__
 from ..core.accounts import AccountError
+from ..errors import InvalidRequest
 from ..resolvers import ResolverError
 from .access import Forbidden, NotFound
 from .api import v1_router, worker_router
 from .auth import router as auth_router
 from .security import LocalOriginGuard
-from .transfer import TransferError
+from .transfer import PeerHubError, TransferDenied, TransferError
 
 DEFAULT_PORT = 8765
 WEB_DIST = Path(__file__).resolve().parent.parent / "web_dist"  # 前端构建产物（web/ 中 pnpm build 生成）
@@ -98,8 +99,15 @@ def create_app(
     async def _account(_request: Request, exc: AccountError) -> JSONResponse:
         return _error(str(exc), 400)
 
+    @app.exception_handler(InvalidRequest)
+    async def _invalid_request(_request: Request, exc: InvalidRequest) -> JSONResponse:
+        return _error(str(exc), 400)
+
     @app.exception_handler(ValueError)
     async def _bad_value(_request: Request, exc: ValueError) -> JSONResponse:
+        # 下层（任务选项、阶段参数校验等）仍有用裸 ValueError 报给用户的消息，直接改成 500 会把它们藏掉；
+        # 先照旧回 400，但把调用栈写进日志：真是程序缺陷时能在 Hub 日志里看到，而不是被当成用户输入错误
+        traceback.print_exception(exc)
         return _error(str(exc), 400)
 
     @app.exception_handler(ResolverError)
@@ -108,7 +116,9 @@ def create_app(
 
     @app.exception_handler(TransferError)
     async def _transfer(_request: Request, exc: TransferError) -> JSONResponse:
-        return _error(str(exc), exc.status_code)
+        if isinstance(exc, PeerHubError):
+            return _error(str(exc), 502)
+        return _error(str(exc), 403 if isinstance(exc, TransferDenied) else 400)
 
     @app.exception_handler(RequestValidationError)
     async def _invalid(_request: Request, exc: RequestValidationError) -> JSONResponse:
@@ -125,7 +135,8 @@ def create_app(
     @app.exception_handler(Exception)
     async def _unexpected(_request: Request, exc: Exception) -> JSONResponse:
         traceback.print_exception(exc)
-        return _error(str(exc) or exc.__class__.__name__, 500)
+        # 程序缺陷的原始消息可能带着路径、SQL 或配置值，只写进服务端日志，不回给客户端
+        return _error("服务器内部错误，详情见 Hub 日志", 500)
 
     def _file(root_dir: Path, name: str, cache: bool = False) -> Response:
         root = Path(root_dir).resolve()

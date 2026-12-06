@@ -7,17 +7,17 @@
 from __future__ import annotations
 
 import json
-import os
 import queue
 import re
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TextIO
 
-from ..util.proc import NO_WINDOW, kill_tree
+from ..util.proc import NO_WINDOW, agent_env, kill_tree
 from ..util.winacl import ACL_FAILURE_MARKER, ACL_HINT
 from .api import AgentConfig, AgentError, AgentOutput, AgentPreset, AgentRequest, Invocation, Progress
 from .registry import find_preset
@@ -84,7 +84,7 @@ class _AgentProcess:
 
 def _start_process(invocation: Invocation, workspace: Path, piped: bool) -> _AgentProcess:
     """在启动锁内拉起进程与读写线程，等首行输出或宽限时间结束后放行下一个启动。"""
-    environment = {**os.environ, **invocation.env}
+    environment = agent_env(invocation.env)
     _STARTUP_LOCK.acquire()
     try:
         process = subprocess.Popen(
@@ -99,7 +99,7 @@ def _start_process(invocation: Invocation, workspace: Path, piped: bool) -> _Age
             errors="replace",
             bufsize=1,
             creationflags=NO_WINDOW,
-            start_new_session=os.name != "nt",
+            start_new_session=sys.platform != "win32",
         )
     except OSError as exc:
         _STARTUP_LOCK.release()

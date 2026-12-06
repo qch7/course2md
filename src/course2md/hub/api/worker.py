@@ -16,10 +16,11 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from ...core.queue import NODE_PROTOCOL, LeaseLost
+from ...core.queue import NODE_PROTOCOL, ClaimedTask, LeaseLost
+from ...stages.artifacts import output_paths
 from ...stages.registry import STAGE_TYPES
-from ...storage import file_digest
-from ...util.job_refs import LOCAL_ONLY_DIRS, from_job_refs, job_refs, resolve_relative, to_job_refs
+from ...storage import canonical_json, digest_bytes, file_digest
+from ...util.job_refs import LOCAL_ONLY_DIRS, from_job_refs, job_refs, resolve_relative, strings, to_job_refs
 from .chunked import assemble_object, list_parts_payload, receive_part, require_chunk_store
 
 router = APIRouter(prefix="/worker", tags=["计算节点"])
@@ -98,12 +99,37 @@ def _owned_task(request: Request, worker: dict[str, Any], task_id: str) -> dict[
     return task
 
 
-def _job_root(request: Request, task_id: str) -> Path:
+def _task_payload(request: Request, task_id: str) -> dict[str, Any]:
     with _queue(request).db.session() as session:
         from ...core.models import TaskRow
 
         row = session.get(TaskRow, task_id)
-        return Path(row.payload["options"]["out_dir"])
+        return dict(row.payload)
+
+
+def _job_root(request: Request, task_id: str) -> Path:
+    return Path(_task_payload(request, task_id)["options"]["out_dir"])
+
+
+def _decode_output(output: Any, payload: dict[str, Any]) -> Any:
+    """把节点回传的 ``job://`` 换回 Hub 路径，并拒绝指向任务目录之外的路径。
+
+    Hub 之后会读取、发布甚至删除产物里的文件（笔记版本、视频清理），节点能写进去的任意路径
+    就等于能读写 Hub 上的任意文件。唯一的例外是 Hub 在阶段输入里交给节点的原路径（例如本地视频）：
+    阶段把输入产物原样带回来是正常的。只认输入、不认选项，用户自己填的来源字符串不能借此放行。
+    """
+    root = Path(payload["options"]["out_dir"])
+    try:
+        decoded = from_job_refs(output, root)
+        paths = output_paths(decoded)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=f"输出产物格式无效：{exc}") from None
+    given = set(strings(payload.get("inputs")))
+    base = root.resolve()
+    for path in paths:
+        if str(path) not in given and not path.resolve().is_relative_to(base):
+            raise HTTPException(status_code=400, detail=f"输出产物引用了任务目录之外的路径：{path}")
+    return decoded
 
 
 class RegisterBody(BaseModel):
@@ -169,6 +195,16 @@ def claim(body: ClaimBody, request: Request, worker=Depends(current_worker)) -> 
     task = queue.claim(worker["id"], set(body.capabilities), body.lease_seconds)
     if task is None:
         return {"task": None}
+    try:
+        return {"task": _claimed_payload(task)}
+    except BaseException:
+        # 领取已提交但响应没发出去：立即归还，而不是让任务被占着直到租约过期（最长一小时）
+        queue.release(task.id, worker["id"])
+        raise
+
+
+def _claimed_payload(task: ClaimedTask) -> dict[str, Any]:
+    """交给节点的任务：路径换成 job://，并列出节点需要从 Hub 取回的输入文件。"""
     root = Path(task.payload["options"]["out_dir"])
     payload = to_job_refs(task.payload, root)
     input_files: list[str] = []
@@ -187,14 +223,12 @@ def claim(body: ClaimBody, request: Request, worker=Depends(current_worker)) -> 
                 input_files.append(path.relative_to(root).as_posix())
     payload["input_files"] = sorted(set(input_files))
     return {
-        "task": {
-            "id": task.id,
-            "job_id": task.job_id,
-            "stage": task.stage,
-            "attempts": task.attempts,
-            "lease_until": task.lease_until,
-            "payload": payload,
-        }
+        "id": task.id,
+        "job_id": task.job_id,
+        "stage": task.stage,
+        "attempts": task.attempts,
+        "lease_until": task.lease_until,
+        "payload": payload,
     }
 
 
@@ -322,8 +356,17 @@ def assemble_blob(digest: str, body: AssembleBody, request: Request, worker=Depe
 @router.post("/tasks/{task_id}/complete", summary="提交输出产物；files 中的文件写回 Hub 任务目录")
 def complete(task_id: str, body: CompleteBody, request: Request, worker=Depends(current_worker)) -> dict[str, Any]:
     queue = _queue(request)
+    task = queue.get(task_id)
+    if task is None or task["worker_id"] != worker["id"]:
+        raise HTTPException(status_code=409, detail="任务不属于该节点或租约已失效")
+    payload = _task_payload(request, task_id)
+    root = Path(payload["options"]["out_dir"])
+    output = _decode_output(body.output, payload)
+    if task["status"] == "done" and task["result"] == digest_bytes(canonical_json(output)):
+        # 上次提交已在 Hub 生效、只是响应在路上丢了（代理 502、连接重置）：节点重试时按成功返回，
+        # 否则几小时的转写会因为一次网络抖动被判为失败
+        return {"result": task["result"]}
     _owned_task(request, worker, task_id)
-    root = _job_root(request, task_id)
     targets = {}
     for relative, digest in body.files.items():
         try:
@@ -343,22 +386,59 @@ def complete(task_id: str, body: CompleteBody, request: Request, worker=Depends(
             except (KeyError, FileNotFoundError):  # 检查之后恰好被另一个任务发布并删除了同一份内容
                 raise HTTPException(status_code=400, detail=f"文件 {target.name} 尚未上传") from None
 
-        def publish() -> None:
-            for target, temporary in staged.items():
-                target.parent.mkdir(parents=True, exist_ok=True)
-                temporary.replace(target)
-
         sizes = {digest: path.stat().st_size for path, digest in zip(staged.values(), targets.values(), strict=True)}
+        publication = _Publication(staged, Path(directory))
         try:
             digest = queue.complete(
-                task_id, worker["id"], from_job_refs(body.output, root), body.warnings, body.model, publish=publish
+                task_id, worker["id"], output, body.warnings, body.model, publish=publication.publish
             )
         except LeaseLost as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from None
+        except BaseException:
+            publication.undo()  # 发布之后提交失败：数据库已回滚，任务目录也恢复原样
+            raise
     for target, blob_digest in targets.items():
         remember_digest(target, blob_digest)
     _drop_published_blobs(queue, sizes)
     return {"result": digest}
+
+
+class _Publication:
+    """把暂存文件发布到任务目录，任何一步失败都能把任务目录恢复原样。
+
+    被替换的旧文件先挪进暂存目录作备份。Windows 上笔记正被 Obsidian 或同步盘打开时替换会抛
+    PermissionError，之前已替换的文件就成了新旧混杂、而数据库里还是旧结果。
+    """
+
+    def __init__(self, staged: dict[Path, Path], backup_dir: Path) -> None:
+        self._staged = staged
+        self._backup_dir = backup_dir
+        self._done: list[tuple[Path, Path | None]] = []
+
+    def publish(self) -> None:
+        try:
+            for index, (target, temporary) in enumerate(self._staged.items()):
+                target.parent.mkdir(parents=True, exist_ok=True)
+                backup = None
+                if target.exists():
+                    backup = self._backup_dir / f"backup-{index}"
+                    target.replace(backup)
+                self._done.append((target, backup))
+                temporary.replace(target)
+        except BaseException:
+            self.undo()
+            raise
+
+    def undo(self) -> None:
+        for target, backup in reversed(self._done):
+            try:
+                if backup is not None:
+                    backup.replace(target)
+                else:
+                    target.unlink(missing_ok=True)
+            except OSError:  # 尽力恢复：其余文件照常还原，原始错误由调用方抛出
+                continue
+        self._done.clear()
 
 
 # 小文件留给定时回收即可；视频这类大文件已写进任务目录，再留一份在对象库里等于占两倍空间

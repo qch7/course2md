@@ -15,6 +15,8 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 from urllib.parse import urlparse
 
+from ..errors import InvalidRequest
+
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "[::1]")
 MAX_BODY_BYTES = 1024 * 1024
 MAX_PLUGIN_BYTES = 32 * 1024 * 1024
@@ -114,7 +116,7 @@ class LocalOriginGuard:
                 message = await receive()
                 received += len(message.get("body", b""))
                 if received > maximum:
-                    raise ValueError("请求内容过大")
+                    raise InvalidRequest("请求内容过大")
                 return message
 
             await self.app(scope, limited_receive, send)

@@ -320,3 +320,29 @@ def test_local_app_purge_never_deletes_the_users_own_files(tmp_path):
         assert manager.store.load_jobs() == [] and manager.store.load_courses() == []
     finally:
         manager.close()
+
+
+def test_a_job_restored_while_the_purge_runs_is_kept(tmp_path, monkeypatch):
+    """回收站清理先取快照再逐个删除：快照之后被用户恢复的课次不能再被永久删除。"""
+    manager = server.JobManager(tmp_path / ".course2md" / "workspace.sqlite3", builtin_worker=False)
+    try:
+        jobs = []
+        for name in ("a", "b"):
+            job = server.Job(id=name, source="x", title=name, out_dir=tmp_path / name, owner="local", status="done")
+            manager.jobs[job.id] = job
+            manager.save_job(job)
+            service.delete_job(manager, job.id)
+            jobs.append(job)
+        erase = manager.trash._erase_job
+
+        def restore_b_after_a(job):
+            erase(job)
+            if job.id == "a":
+                service.restore_trash(manager, "job", "b")  # 用户在清理中途恢复了 b
+
+        monkeypatch.setattr(manager.trash, "_erase_job", restore_b_after_a)
+        assert manager.trash.purge_deleted(now=time.time() + 31 * 86400) == 1
+        assert "a" not in manager.jobs
+        assert manager.jobs["b"].deleted_at is None
+    finally:
+        manager.close()

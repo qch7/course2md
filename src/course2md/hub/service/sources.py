@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import time
 import uuid
+from typing import Any
 
 from ...core.accounts import LOCAL_USER, User
 from ...core.queue import PROTOCOL_CAPABILITY
-from ...errors import Course2mdError
+from ...errors import Course2mdError, InvalidRequest
 from ...jobs.manager import JobManager
 from ...jobs.sessions import describe_sessions, resolver_fields
 from ...resolvers import (
@@ -45,8 +46,8 @@ def list_sessions(manager: JobManager, source: str, resolver, user: User = LOCAL
     本地应用的 Hub 就是用户自己的电脑，直接解析。服务器上的 Hub 可能访问不了课程平台
     （例如校内网），因此交给具备 ``resolver:<名称>`` 能力的计算节点解析，再把结果传回。
     """
-    queue = getattr(manager, "queue", None)
-    if not server_mode(manager) or queue is None:
+    queue = manager.queue
+    if not server_mode(manager):
         return resolver.list_sessions(source)
 
     options = JobOptions(source=source, out_dir=manager.data_dir / "resolve" / uuid.uuid4().hex)
@@ -94,10 +95,12 @@ def stored_sessions(manager: JobManager, body: dict, source: str, user: User, wa
 
     只有保存的课次覆盖了全部选中课次、且来源一致时才使用，否则返回空列表交由调用方重新解析。
     """
-    course = manager.courses.get(body.get("course_id") or "")
-    if not wanted or not course or not visible(user, course.get("owner")) or course.get("source") != source:
-        return []
-    stored = {item["id"]: item for item in course.get("sessions", [])}
+    # 创建任务时在管理器锁外调用：只在锁内取快照，避免读到其它请求改了一半的课程记录
+    with manager.locked():
+        course = manager.courses.get(body.get("course_id") or "")
+        if not wanted or not course or not visible(user, course.get("owner")) or course.get("source") != source:
+            return []
+        stored: dict[str, dict[str, Any]] = {item["id"]: dict(item) for item in course.get("sessions", [])}
     if not all(session_id in stored for session_id in wanted):
         return []
     return [
@@ -117,7 +120,7 @@ def resolve_source(manager: JobManager, body: dict, user: User = LOCAL_USER) -> 
     ensure_ready()
     source = (body.get("source") or "").strip()
     if not source:
-        raise ValueError("请先填写链接或路径")
+        raise InvalidRequest("请先填写链接或路径")
     resolver = get_resolver(source)
     check_source(manager, user, resolver.name)
     if body.get("course_id") and body["course_id"] in manager.courses:
