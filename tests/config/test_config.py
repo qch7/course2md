@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
 from course2md import cli, config, pipeline
+from course2md.asr.formats import Segment
+from course2md.config import load_env_file
 
 
 @pytest.mark.parametrize("choice", ["none", "builtin", ""])
@@ -89,7 +92,7 @@ def test_codex_environment_selection_keeps_runtime_tuning(monkeypatch):
 
 @pytest.mark.parametrize("backend", ["codex", "none"])
 def test_refine_writes_stage_timings(tmp_path, monkeypatch, backend):
-    from course2md.asr.formats import Segment, to_srt
+    from course2md.asr.formats import to_srt
     from course2md.refine import lesson
 
     transcript = tmp_path / "lecture.srt"
@@ -115,7 +118,6 @@ def test_refine_writes_stage_timings(tmp_path, monkeypatch, backend):
     ticks = iter([10, 15])
     monkeypatch.setattr(cli, "time", SimpleNamespace(perf_counter=lambda: next(ticks)))
     assert cli.cmd_refine(args) == 0
-    import json
 
     record = json.loads(output.with_suffix(".timings.json").read_text(encoding="utf-8"))
     assert record["backend"] == ("codex" if backend == "codex" else "builtin")
@@ -192,3 +194,16 @@ def test_env_file_saved_with_a_bom_still_sets_its_first_variable(tmp_path, monke
     assert config.env("COURSE2MD_TEST_SECOND") == "2"
     monkeypatch.delenv("COURSE2MD_TEST_FIRST")
     monkeypatch.delenv("COURSE2MD_TEST_SECOND")
+
+
+def test_env_file_strips_export_prefix_only(tmp_path, monkeypatch):
+    env = tmp_path / ".env"
+    env.write_text("export COURSE2MD_X_ONE=1\nproxy_token=2\nexported_name=3\n", encoding="utf-8")
+    for key in ("COURSE2MD_X_ONE", "proxy_token", "exported_name"):
+        monkeypatch.delenv(key, raising=False)
+    load_env_file(env)
+    import os
+
+    assert (os.environ["COURSE2MD_X_ONE"], os.environ["proxy_token"], os.environ["exported_name"]) == ("1", "2", "3")
+    for key in ("COURSE2MD_X_ONE", "proxy_token", "exported_name"):
+        monkeypatch.delenv(key)
