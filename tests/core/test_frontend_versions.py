@@ -52,7 +52,7 @@ def test_without_build_the_root_explains_how_to_build(tmp_path):
 def test_versions_are_deduplicated(tmp_path):
     db = Database.at(tmp_path / "v.sqlite3")
     versions = NoteVersions(db, LocalFileStore(tmp_path / "objects"))
-    detailed, brief = tmp_path / "a.notes.md", tmp_path / "a.brief.md"
+    detailed, brief = tmp_path / "a_详细笔记.md", tmp_path / "a_缩略笔记.md"
     detailed.write_text("# 一\n", encoding="utf-8", newline="\n")
     brief.write_text("# 略\n", encoding="utf-8", newline="\n")
     assert versions.record("job", detailed, brief, "整理") == 1
@@ -68,9 +68,9 @@ def test_versions_are_deduplicated(tmp_path):
 @pytest.fixture
 def versioned(tmp_path):
     manager = _manager(tmp_path)
-    notes = tmp_path / "out" / "notes"
-    notes.mkdir(parents=True)
-    detailed, brief = notes / "a.notes.md", notes / "a.brief.md"
+    out = tmp_path / "out"
+    out.mkdir(parents=True)
+    detailed, brief = out / "a_详细笔记.md", out / "a_缩略笔记.md"
     detailed.write_text("# 第一版\n", encoding="utf-8", newline="\n")
     brief.write_text("# 略一\n", encoding="utf-8", newline="\n")
     job = server.Job(id="j", source="x", title="课", out_dir=tmp_path / "out", status="done", owner="local")

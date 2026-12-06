@@ -98,7 +98,7 @@ def test_frames_are_grouped_and_every_stage_has_a_summary(queue, tmp_path):
     assert output["artifacts"][0]["count"] == 2 and output["artifacts"][0]["rel"] is None
 
     (root / "notes" / "agent-workspace" / "w").mkdir(parents=True)
-    detailed, brief = root / "notes" / "a.notes.md", root / "notes" / "a.brief.md"
+    detailed, brief = root / "a_详细笔记.md", root / "a_缩略笔记.md"
     detailed.write_text("详", encoding="utf-8")
     brief.write_text("略", encoding="utf-8")
     (root / "notes" / "agent-workspace" / "w" / "context.json").write_text("{}", encoding="utf-8")
@@ -106,7 +106,7 @@ def test_frames_are_grouped_and_every_stage_has_a_summary(queue, tmp_path):
         queue, _record(queue, "organize", Notes(detailed, brief, root / "notes" / "agent-workspace" / "w")), root
     )
     assert [item["kind"] for item in notes["artifacts"]] == ["notes", "notes", "workspace"]
-    assert notes["artifacts"][2]["size"] == 2 and notes["artifacts"][0]["rel"] == "notes/a.notes.md"
+    assert notes["artifacts"][2]["size"] == 2 and notes["artifacts"][0]["rel"] == "a_详细笔记.md"
 
 
 def test_unfinished_or_unreadable_tasks_have_no_report(queue, tmp_path):

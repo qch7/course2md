@@ -9,7 +9,7 @@ import threading
 import time
 import uuid
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from urllib.parse import quote
@@ -22,6 +22,7 @@ from ..asr.formats import Segment, merge_paragraphs
 from ..config import LlmConfig
 from ..frame_selectors.api import DEFAULT_SELECTOR
 from ..frames.sampling import Frame
+from ..util.note_files import NotePaths, note_paths
 from ..util.text import hhmmss
 from . import prompts
 from .llm import ChatClient, LlmError, parse_json_reply
@@ -483,16 +484,20 @@ def build_note_pair(
 
 
 def save_note_pair(pair: NotePair, detailed_path: Path) -> tuple[Path, Path]:
-    """先保存配图，再分别原子替换两版 Markdown。失败时已提交的文件可能保留。"""
+    """先保存配图，再分别原子替换两版 Markdown。失败时已提交的文件可能保留。
+
+    缩略版、配图目录、ZIP 与锁文件的位置由 :func:`note_paths` 从详细版路径推出，
+    所以追问改写笔记时只传详细版路径即可写回原处。
+    """
+    paths = note_paths(detailed_path)
+    brief_path, asset_dir = paths.brief, paths.assets
     detailed_path.parent.mkdir(parents=True, exist_ok=True)
-    stem = detailed_path.name.removesuffix(".notes.md").removesuffix(".md")
-    brief_path = detailed_path.with_name(f"{stem}.brief.md")
-    asset_dir = detailed_path.parent / f"{stem}.assets"
+    paths.lock.parent.mkdir(parents=True, exist_ok=True)
     detailed = pair.detailed
-    with FileLock(str(detailed_path) + ".lock"):
+    with FileLock(str(paths.lock)):
         assets: list[Path] = []
         for key, frame in pair.figures.items():
-            asset_dir.mkdir(exist_ok=True)
+            asset_dir.mkdir(parents=True, exist_ok=True)
             content = frame.path.read_bytes()
             digest = hashlib.sha256(content).hexdigest()[:12]
             target = asset_dir / f"{frame.label.replace(':', '-')}-{digest}.jpg"
@@ -514,13 +519,22 @@ def save_note_pair(pair: NotePair, detailed_path: Path) -> tuple[Path, Path]:
                 temporary.replace(path)
             finally:
                 temporary.unlink(missing_ok=True)
-        bundle = detailed_path.with_name(f"{stem}.notes.zip")
-        temporary = bundle.with_name(f".{bundle.name}.{uuid.uuid4().hex}.part")
-        try:
-            with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-                for path in (detailed_path, brief_path, *assets):
-                    archive.write(path, path.relative_to(detailed_path.parent).as_posix())
-            temporary.replace(bundle)
-        finally:
-            temporary.unlink(missing_ok=True)
+        write_note_bundle(paths, assets)
     return detailed_path, brief_path
+
+
+def write_note_bundle(paths: NotePaths, assets: Sequence[Path]) -> None:
+    """把两版笔记与配图打成 ZIP，条目取相对详细版所在目录的路径，解压后链接仍然有效。
+
+    先写临时文件再原子替换，下载或同步时不会读到写了一半的包。
+    """
+    bundle = paths.bundle
+    bundle.parent.mkdir(parents=True, exist_ok=True)
+    temporary = bundle.with_name(f".{bundle.name}.{uuid.uuid4().hex}.part")
+    try:
+        with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            for path in (paths.detailed, paths.brief, *assets):
+                archive.write(path, path.relative_to(paths.detailed.parent).as_posix())
+        temporary.replace(bundle)
+    finally:
+        temporary.unlink(missing_ok=True)

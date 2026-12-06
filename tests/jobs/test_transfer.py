@@ -74,7 +74,7 @@ def _seed_completed_job(
     session_title: str = "第 1 讲 矩阵运算",
     folder_name: str = "2026-09-10 08-00",
     source: str = "https://example.edu/play?id=1&token=SECRET_COOKIE_123",
-    note_text: str = "# 矩阵运算\n\n![课件](../frames/f001.jpg)\n\n重点公式：$AB \\neq BA$。\n",
+    note_text: str = "# 矩阵运算\n\n![课件](frames/f001.jpg)\n\n重点公式：$AB \\neq BA$。\n",
     brief_text: str = "# 矩阵运算（缩略版）\n\n- 矩阵乘法不满足交换律\n",
     custom_agent_cmd: list[str] | None = None,
     llm_base: str = "https://api.example.com/v1",
@@ -86,19 +86,23 @@ def _seed_completed_job(
     turns_dir = ws_dir / "turns" / "t1"
     media_dir = out_dir / "media"
     audio_dir = out_dir / "audio"
-    for folder in (notes_dir, frames_dir, ws_dir, turns_dir, media_dir, audio_dir):
+    for folder in (notes_dir, frames_dir, ws_dir, turns_dir, media_dir, audio_dir, out_dir / "transcripts"):
         folder.mkdir(parents=True, exist_ok=True)
 
     frame_path = frames_dir / "f001.jpg"
     frame_path.write_bytes(b"\xff\xd8\xff\xe0fake-jpeg-data")
 
-    detailed = notes_dir / "lecture.notes.md"
-    brief = notes_dir / "lecture.brief.md"
+    detailed = out_dir / "lecture_详细笔记.md"
+    brief = out_dir / "lecture_缩略笔记.md"
     detailed.write_text(note_text, encoding="utf-8")
     brief.write_text(brief_text, encoding="utf-8")
 
-    (out_dir / "lecture.srt").write_text("1\n00:00:00,000 --> 00:00:05,000\n矩阵乘法\n", encoding="utf-8")
-    (out_dir / "lecture.meta.json").write_text(json.dumps({"课程": course_title}, ensure_ascii=False), encoding="utf-8")
+    (out_dir / "transcripts" / "lecture.srt").write_text(
+        "1\n00:00:00,000 --> 00:00:05,000\n矩阵乘法\n", encoding="utf-8"
+    )
+    (out_dir / "transcripts" / "lecture.meta.json").write_text(
+        json.dumps({"课程": course_title}, ensure_ascii=False), encoding="utf-8"
+    )
 
     # 模拟不应打包进产物包的临时/媒体/本机会话文件
     (media_dir / "video.mp4").write_bytes(b"fake-mp4-video")
@@ -251,7 +255,7 @@ def test_bundle_roundtrip_sanitization_and_features(tmp_path: Path) -> None:
             assert "SECRET_COOKIE_123" not in manifest_text
             assert "sk-secret-key-never-export" not in manifest_text
             job_json_text = zf.read("jobs/job-0/files/job.json").decode("utf-8")
-            assert "job://notes/lecture.notes.md" in job_json_text
+            assert "job://lecture_详细笔记.md" in job_json_text
             assert "SECRET_COOKIE_123" not in job_json_text
 
         # 导入到目标 Hub
@@ -274,7 +278,7 @@ def test_bundle_roundtrip_sanitization_and_features(tmp_path: Path) -> None:
         assert Path(rewritten["detailed_notes"]).resolve().is_relative_to(dst_root.resolve())
 
         # 校验预览（含内联图片）、Anki 导出、版本历史均正常
-        preview = service.preview(new_job, "notes/lecture.notes.md")
+        preview = service.preview(new_job, "lecture_详细笔记.md")
         assert preview["html"] and f"/api/v1/jobs/{new_job.id}/file?" in preview["html"]
         anki = anki_text(new_job.result.note_workspace)
         assert "矩阵乘法" in anki
@@ -392,13 +396,13 @@ def test_bundle_security_checks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
                 {
                     "key": "job-0",
                     "title": "篡改测试",
-                    "files": [{"rel": "notes/a.notes.md", "size": 5, "sha256": "0" * 64}],
+                    "files": [{"rel": "a_详细笔记.md", "size": 5, "sha256": "0" * 64}],
                 }
             ],
         }
         with zipfile.ZipFile(tampered, "w") as zf:
             zf.writestr("bundle.json", json.dumps(manifest))
-            zf.writestr("jobs/job-0/files/notes/a.notes.md", "hello")
+            zf.writestr("jobs/job-0/files/a_详细笔记.md", "hello")
         with pytest.raises(ValueError, match="校验失败"):
             import_bundle(mgr, tampered, owner="local", root=dst_root)
 
@@ -532,7 +536,7 @@ def test_hub_to_hub_live_push_pull_and_cli(tmp_path: Path, monkeypatch: pytest.M
             headers_b = {"Authorization": f"Bearer {token_b}"}
             preview_b = client_b.get(
                 f"/api/v1/jobs/{pushed_job_id}/preview",
-                params={"rel": "notes/lecture.notes.md"},
+                params={"rel": "lecture_详细笔记.md"},
                 headers=headers_b,
             )
             assert preview_b.status_code == 200
@@ -558,7 +562,7 @@ def test_hub_to_hub_live_push_pull_and_cli(tmp_path: Path, monkeypatch: pytest.M
             assert pull_data["direction"] == "pull"
             assert len(pull_data["imported"]) == 1
             pulled_id = pull_data["imported"][0]["id"]
-            preview_a = client_a.get(f"/api/v1/jobs/{pulled_id}/preview", params={"rel": "notes/lecture.notes.md"})
+            preview_a = client_a.get(f"/api/v1/jobs/{pulled_id}/preview", params={"rel": "lecture_详细笔记.md"})
             assert preview_a.status_code == 200 and "三次握手详解" in preview_a.json()["text"]
 
             # 5. 测试 CLI transfer list / export / import / copy

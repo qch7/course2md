@@ -162,7 +162,7 @@ def chat_workspace(tmp_path):
     pair = lesson.build_note_pair(
         segments, "课", {}, LlmConfig(vision=True), AgentConfig(), workspace, frames=[Frame(60, image)], client=client
     )
-    detailed, _ = lesson.save_note_pair(pair, tmp_path / "课.notes.md")
+    detailed, _ = lesson.save_note_pair(pair, tmp_path / "课_详细笔记.md")
     (workspace / "agent-session.json").write_text(json.dumps({"backend": "codex", "session_id": "s1"}))
     return workspace, detailed
 

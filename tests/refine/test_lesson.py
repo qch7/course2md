@@ -191,7 +191,7 @@ def test_all_frames_survive_batching_and_selected_image_is_embedded(material, tm
     context = json.loads((workspace / "context.json").read_text(encoding="utf-8"))
     assert len(context["figures"]) == 14
     assert pair.figures == {"f14": frames[-1]}
-    detailed, _ = lesson.save_note_pair(pair, tmp_path / "notes" / "课.notes.md")
+    detailed, _ = lesson.save_note_pair(pair, tmp_path / "课次" / "课_详细笔记.md")
     assert "![" in detailed.read_text(encoding="utf-8")
     assert len(list(detailed.parent.rglob("*.jpg"))) == 1
     assert all(frame.path.is_file() for frame in frames)
@@ -215,7 +215,7 @@ def test_followup_reuses_readings_without_resending_images(material, tmp_path):
     cfg = LlmConfig(vision=True)
     workspace = tmp_path / "work"
     pair = lesson.build_note_pair(segments, "课", {}, cfg, AgentConfig(), workspace, frames=[frame], client=client)
-    detailed, _ = lesson.save_note_pair(pair, tmp_path / "课.notes.md")
+    detailed, _ = lesson.save_note_pair(pair, tmp_path / "课_详细笔记.md")
     client.reset_mock()
     client.chat.side_effect = None
     client.chat.return_value = json.dumps({"reply": "选 B。", "lesson": None})
@@ -293,14 +293,14 @@ def test_note_bundle_keeps_relative_images_and_stable_previous_assets(material, 
     segments, frame, data = material
     record = lesson._parse_lesson(json.dumps(data), segments, {"f1": frame}, lesson.collect_evidence(segments))
     pair = lesson._render("编译原理", record, {"f1": frame}, lesson.collect_evidence(segments))
-    detailed, brief = lesson.save_note_pair(pair, tmp_path / "output" / "课堂 笔记.notes.md")
+    detailed, brief = lesson.save_note_pair(pair, tmp_path / "output" / "课堂 笔记_详细笔记.md")
     text = detailed.read_text(encoding="utf-8")
     assert "{{figure:" not in text
     relative = text.split("](", 1)[1].split(")", 1)[0]
     asset = detailed.parent / unquote(relative)
     assert asset.read_bytes() == b"classroom-image"
-    assert "课堂 笔记.notes.md" in brief.read_text(encoding="utf-8")
-    with zipfile.ZipFile(detailed.with_suffix(".zip")) as archive:
+    assert "课堂 笔记_详细笔记.md" in brief.read_text(encoding="utf-8")
+    with zipfile.ZipFile(detailed.parent / "notes" / "课堂 笔记_笔记.zip") as archive:
         assert set(archive.namelist()) == {
             detailed.name,
             brief.name,
@@ -314,6 +314,31 @@ def test_note_bundle_keeps_relative_images_and_stable_previous_assets(material, 
     assert not list(detailed.parent.glob("*.part"))
 
 
+def test_new_naming_keeps_only_notes_on_top_and_support_files_under_notes(material, tmp_path):
+    segments, frame, data = material
+    record = lesson._parse_lesson(json.dumps(data), segments, {"f1": frame}, lesson.collect_evidence(segments))
+    pair = lesson._render("编译原理", record, {"f1": frame}, lesson.collect_evidence(segments))
+    top = tmp_path / "课次"
+    detailed, brief = lesson.save_note_pair(pair, top / "编译原理_2026-11-09_详细笔记.md")
+    assert brief == top / "编译原理_2026-11-09_缩略笔记.md"
+    relative = unquote(detailed.read_text(encoding="utf-8").split("](", 1)[1].split(")", 1)[0])
+    assert relative.startswith("notes/assets/") and (top / relative).read_bytes() == b"classroom-image"
+    # 缩略版里指回详细版的链接用的是详细版的新文件名
+    assert "(<编译原理_2026-11-09_详细笔记.md>)" in brief.read_text(encoding="utf-8")
+    with zipfile.ZipFile(top / "notes" / "编译原理_2026-11-09_笔记.zip") as archive:
+        # ZIP 里保持同样的相对结构，解压后配图链接依然有效
+        assert set(archive.namelist()) == {detailed.name, brief.name, relative}
+    # 顶层只有两份笔记和 notes/，锁文件与临时文件都不会落在这里
+    assert sorted(path.name for path in top.iterdir()) == sorted([detailed.name, brief.name, "notes"])
+    assert not list(top.rglob("*.part"))
+
+    # 追问改写笔记时只拿得到详细版路径，必须仍写回同一组文件
+    frame.path.write_bytes(b"updated-image")
+    lesson.save_note_pair(pair, detailed)
+    assert (top / relative).read_bytes() == b"classroom-image"
+    assert sorted(path.name for path in top.iterdir()) == sorted([detailed.name, brief.name, "notes"])
+
+
 def test_interrupted_image_save_can_be_retried(material, tmp_path, monkeypatch):
     from pathlib import Path
 
@@ -321,7 +346,7 @@ def test_interrupted_image_save_can_be_retried(material, tmp_path, monkeypatch):
     evidence = lesson.collect_evidence(segments)
     record = lesson._parse_lesson(json.dumps(data), segments, {"f1": frame}, evidence)
     pair = lesson._render("课程", record, {"f1": frame}, evidence)
-    detailed = tmp_path / "output" / "课.notes.md"
+    detailed = tmp_path / "output" / "课_详细笔记.md"
     original_replace = Path.replace
 
     def fail_image_commit(path, target):
@@ -361,7 +386,7 @@ def test_followup_updates_both_notes_and_preserves_original_material(material, t
     pair = lesson.build_note_pair(
         segments, "课程", {}, LlmConfig(), AgentConfig(), workspace, frames=[frame], client=client
     )
-    detailed, brief = lesson.save_note_pair(pair, tmp_path / "notes" / "课.notes.md")
+    detailed, brief = lesson.save_note_pair(pair, tmp_path / "课次" / "课_详细笔记.md")
     data["topics"][0]["explanation"] = "补充 ε 用于终止递归。"
     data["topics"][0]["key_points"] = ["补充 ε 用于终止递归。"]
     client.chat.return_value = json.dumps({"reply": "已补充终止条件。", "lesson": data})

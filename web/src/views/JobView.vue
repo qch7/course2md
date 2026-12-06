@@ -11,6 +11,7 @@ import VersionsPanel from "@/components/VersionsPanel.vue";
 import { absorb, isBusy, setSelected, store, watchJob } from "@/stores/jobs";
 import { showError, toast, ui } from "@/stores/ui";
 import { agentName, backendLabel, jobStatus } from "@/utils/format";
+import { isBriefNote } from "@/utils/noteFiles";
 
 const props = defineProps<{ jobId: string }>();
 const router = useRouter();
@@ -279,9 +280,9 @@ onBeforeUnmount(() => {
                 >
                   <span class="artifact-icon"><AppIcon name="file" :size="20" /></span>
                   <span>
-                    <strong>{{ file.name?.endsWith(".brief.md") ? "缩略版" : "详细版" }}</strong>
+                    <strong>{{ isBriefNote(file.name) ? "缩略版" : "详细版" }}</strong>
                     <small
-                      >{{ file.name?.endsWith(".brief.md") ? "重点与例题结论" : "例题、推导与课堂画面" }} ·
+                      >{{ isBriefNote(file.name) ? "重点与例题结论" : "例题、推导与课堂画面" }} ·
                       {{ file.size }}</small
                     >
                   </span>
@@ -357,7 +358,7 @@ onBeforeUnmount(() => {
                 :class="{ active: file.rel === currentNote }"
                 @click="currentNote = file.rel ?? null"
               >
-                {{ file.name?.endsWith(".brief.md") ? "缩略版" : "详细版" }}
+                {{ isBriefNote(file.name) ? "缩略版" : "详细版" }}
               </button>
             </div>
             <div class="note-downloads">

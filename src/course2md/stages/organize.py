@@ -7,6 +7,7 @@ import uuid
 from typing import TYPE_CHECKING, ClassVar
 
 from ..util.job_refs import to_job_refs
+from ..util.note_files import new_note_paths, note_base, note_title
 from ..util.text import ensure_dir
 from .artifacts import Notes, OrganizeInput
 from .base import ArtifactRef, BaseStage, StageContext, agent_model, agent_requires
@@ -55,9 +56,11 @@ class OrganizeStage(BaseStage[OrganizeInput, Notes]):
         primary = inputs.transcript
         notes_dir = ensure_dir(options.out_dir / "notes")
         workspace = notes_dir / "agent-workspace" / uuid.uuid4().hex
+        # 标题与文件名都取课程名与日期而不是主音轨名：后者带机位（如“教室全景”），多机位时也只有一份笔记
+        title = note_title(options.course, options.session_date, primary.stem)
         pair = lesson.build_note_pair(
             primary.segments,
-            primary.stem,
+            title,
             primary.meta,
             options.llm,
             options.agent,
@@ -74,5 +77,7 @@ class OrganizeStage(BaseStage[OrganizeInput, Notes]):
             data = json.loads(context.read_text(encoding="utf-8"))
             data["figures"] = to_job_refs(data["figures"], options.out_dir)
             context.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        detailed, brief = lesson.save_note_pair(pair, notes_dir / f"{primary.stem}.notes.md")
+        # 笔记放课次目录顶层
+        base = note_base(options.course, options.session_date, primary.stem)
+        detailed, brief = lesson.save_note_pair(pair, new_note_paths(options.out_dir, base).detailed)
         return Notes(detailed=detailed, brief=brief, workspace=workspace)

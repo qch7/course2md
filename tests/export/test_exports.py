@@ -21,9 +21,9 @@ from course2md.pipeline import JobResult
 @pytest.fixture
 def course_job(sample_course, tmp_path):
     course = sample_course
-    detailed = course.root / "notes" / "course.notes.md"
-    detailed.write_text("# 笔记\n![画面](../frames/page.jpg)\n", encoding="utf-8")
-    brief = detailed.with_name("course.brief.md")
+    detailed = course.root / "编译原理_2026-11-09_详细笔记.md"
+    detailed.write_text("# 笔记\n![画面](frames/page.jpg)\n", encoding="utf-8")
+    brief = detailed.with_name("编译原理_2026-11-09_缩略笔记.md")
     brief.write_text("# 缩略版", encoding="utf-8")
     manager = JobManager(tmp_path / "workspace.sqlite3", builtin_worker=False)
     job = Job("one", "x", "编译原理", course.root, status="done", revision=1)
@@ -79,17 +79,51 @@ def test_obsidian_sync_is_incremental_and_preserves_local_edits(sample_course, c
     assert (target / "frames" / "page.jpg").is_file()
     assert not (target / ".env").exists() and not (target / "notes" / "agent-workspace").exists()
     assert sync_obsidian(sample_course.root, vault)["updated"] == []
-    original = sample_course.root / "notes" / "course.brief.md"
+    original = sample_course.root / "编译原理_2026-11-09_缩略笔记.md"
     original.write_text("# 更新后的缩略版", encoding="utf-8")
-    assert sync_obsidian(sample_course.root, vault)["updated"] == ["notes/course.brief.md"]
-    assert (target / "notes" / "course.brief.md").read_text(encoding="utf-8") == "# 更新后的缩略版"
-    local = target / "notes" / "course.notes.md"
+    assert sync_obsidian(sample_course.root, vault)["updated"] == ["编译原理_2026-11-09_缩略笔记.md"]
+    assert (target / "编译原理_2026-11-09_缩略笔记.md").read_text(encoding="utf-8") == "# 更新后的缩略版"
+    local = target / "编译原理_2026-11-09_详细笔记.md"
     local.write_text("我的复习批注", encoding="utf-8")
     result = sync_obsidian(sample_course.root, vault)
-    assert result["conflicts"] == ["notes/course.notes.md"]
+    assert result["conflicts"] == ["编译原理_2026-11-09_详细笔记.md"]
     assert local.read_text(encoding="utf-8") == "我的复习批注"
     with pytest.raises(ValueError, match="vault"):
         sync_obsidian(sample_course.root, vault, "../escape")
+
+
+def _course_dir(tmp_path) -> Path:
+    root = tmp_path / "课次"
+    (root / "notes" / "assets").mkdir(parents=True)
+    (root / "transcripts").mkdir()
+    (root / "notes" / "assets" / "p.jpg").write_bytes(b"img")
+    (root / "编译原理_2026-11-09_详细笔记.md").write_text("# 详细\n![图](notes/assets/p.jpg)\n", encoding="utf-8")
+    (root / "编译原理_2026-11-09_缩略笔记.md").write_text("# 缩略", encoding="utf-8")
+    (root / "transcripts" / "课.srt").write_text("1\n", encoding="utf-8")
+    (root / "课_教室全景.md").write_text("名字不带笔记后缀的 .md，不是笔记", encoding="utf-8")
+    return root
+
+
+def test_obsidian_sync_takes_top_level_notes_with_their_images(tmp_path):
+    root = _course_dir(tmp_path)
+    result = sync_obsidian(root, tmp_path / "vault")
+    assert sorted(result["updated"]) == [
+        "notes/assets/p.jpg",
+        "编译原理_2026-11-09_缩略笔记.md",
+        "编译原理_2026-11-09_详细笔记.md",
+    ]
+    assert not result["conflicts"]
+    target = Path(result["path"])
+    assert (target / "notes" / "assets" / "p.jpg").read_bytes() == b"img"
+    assert not (target / "transcripts").exists() and not (target / "课_教室全景.md").exists()
+
+
+def test_obsidian_sync_without_notes_is_rejected(tmp_path):
+    root = tmp_path / "课次"
+    (root / "transcripts").mkdir(parents=True)
+    (root / "transcripts" / "课.srt").write_text("1\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="没有可同步的笔记"):
+        sync_obsidian(root, tmp_path / "vault")
 
 
 def test_obsidian_concurrent_sync_keeps_manifest_consistent(sample_course, course_job, tmp_path):
@@ -110,7 +144,7 @@ def test_export_and_sync_cli(sample_course, course_job, tmp_path, capsys):
     vault = tmp_path / "vault"
     args = parser.parse_args(["sync", str(sample_course.root), "--vault", str(vault)])
     assert args.func(args) == 0
-    local = next(vault.rglob("*.notes.md"))
+    local = next(vault.rglob("*_详细笔记.md"))
     local.write_text("本地批注", encoding="utf-8")
     assert args.func(args) == 1
     assert "保留本地修改" in capsys.readouterr().out

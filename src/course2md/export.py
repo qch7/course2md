@@ -16,6 +16,7 @@ from markdown_it import MarkdownIt
 
 from .refine.conversation import load_context
 from .storage import file_digest
+from .util.note_files import is_note_file
 from .util.text import safe_name
 
 
@@ -87,7 +88,7 @@ def sync_obsidian(source: Path, vault: Path, folder: str = "course2md") -> dict:
     target = (vault / folder / namespace).resolve()
     if not target.is_relative_to(vault) or target == vault or target.is_relative_to(source):
         raise ValueError("同步目录必须位于 vault 内且不能位于课程输出目录中")
-    notes = sorted((source / "notes").glob("*.notes.md")) + sorted((source / "notes").glob("*.brief.md"))
+    notes = sorted(path for path in source.glob("*.md") if is_note_file(path.name))
     if not notes:
         raise ValueError("指定课程没有可同步的笔记")
     files = set(notes)

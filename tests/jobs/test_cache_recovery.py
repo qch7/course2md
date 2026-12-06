@@ -11,7 +11,7 @@ from course2md.stages.artifacts import FrameSet, Notes, TranscriptFiles
 from course2md.stages.base import StageContext
 from course2md.stages.codec import encode, options_to_dict
 from course2md.stages.dispatch import cache_key
-from course2md.stages.executor import QueueExecutor, _cached_files_exist
+from course2md.stages.executor import QueueExecutor, cached_files_exist
 from course2md.stages.options import JobOptions
 from course2md.storage import LocalFileStore
 
@@ -55,13 +55,13 @@ def test_note_cache_requires_referenced_images_and_workspace(sample_course):
     detailed.write_text("![画面](frames/page.jpg)", encoding="utf-8")
     brief.write_text("缩略版", encoding="utf-8")
     output = Notes(detailed, brief, sample_course.workspace)
-    assert _cached_files_exist(output)
+    assert cached_files_exist(output)
     sample_course.image.unlink()
-    assert not _cached_files_exist(output)
+    assert not cached_files_exist(output)
     detailed.write_text("无配图", encoding="utf-8")
-    assert _cached_files_exist(output)
+    assert cached_files_exist(output)
     (sample_course.workspace / "context.json").unlink()
-    assert not _cached_files_exist(output)
+    assert not cached_files_exist(output)
 
 
 def test_transcript_file_cache_requires_metadata(tmp_path):
@@ -69,6 +69,6 @@ def test_transcript_file_cache_requires_metadata(tmp_path):
     text.write_text("转写", encoding="utf-8")
     metadata.write_text("{}", encoding="utf-8")
     output = [TranscriptFiles("one", {"md": text}, metadata)]
-    assert _cached_files_exist(output)
+    assert cached_files_exist(output)
     metadata.unlink()
-    assert not _cached_files_exist(output)
+    assert not cached_files_exist(output)

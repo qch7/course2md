@@ -144,8 +144,10 @@ def test_remote_node_transcribes_and_files_return_to_hub(deployment):
 
     hub_job = deployment.hub_dir.joinpath(*job["out_dir"].split("hub", 1)[1].strip("\\/").replace("\\", "/").split("/"))
     assert (hub_job / "frames" / "lecture_00-00-05.jpg").read_bytes() == b"jpeg-from-node"
-    assert (hub_job / "notes" / "lecture.notes.md").read_text(encoding="utf-8") == "# 详细版\n"
-    assert "节点上转写" in (hub_job / "lecture.srt").read_text(encoding="utf-8")
+    # 笔记在顶层（没有课程名与日期时用主音轨名兜底），转写稿在 transcripts/
+    assert (hub_job / "lecture_详细笔记.md").read_text(encoding="utf-8") == "# 详细版\n"
+    assert (hub_job / "lecture_缩略笔记.md").is_file()
+    assert "节点上转写" in (hub_job / "transcripts" / "lecture.srt").read_text(encoding="utf-8")
     # 下载的视频由 Hub 保存，节点上的副本是临时的
     assert (hub_job / "media" / "lecture.mp4").read_bytes() == b"video"
     # 小文件的上传副本留给定时回收；视频这类大文件发布后立即删除，不在对象库里再占一份
@@ -156,6 +158,7 @@ def test_remote_node_transcribes_and_files_return_to_hub(deployment):
     # 节点完成并回传后，临时下载/生成的 frames 与 notes 应立即清理，不长期堆积在节点上
     assert not (node_job / "frames").exists()
     assert not (node_job / "notes").exists()
+    assert not list(node_job.glob("*.md"))  # 顶层的两份笔记同样已清理
 
 
 def test_worker_endpoints_require_valid_token(deployment):

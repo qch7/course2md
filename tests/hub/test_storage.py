@@ -90,11 +90,17 @@ def test_files_are_classified_by_where_they_live():
     assert classify(P("media/a.mp4")) == "video"
     assert classify(P("audio/a.wav")) == "audio"
     assert classify(P("frames/a_00-00-05.jpg")) == "frames"
-    assert classify(P("notes/a.notes.md")) == "notes"
-    assert classify(P("notes/a.assets/fig.jpg")) == "notes"
     assert classify(P("notes/agent-workspace/w1/context.json")) == "workspace"
-    assert classify(P("a.srt")) == "transcript"
-    assert classify(P("job.json")) == "transcript"
+    # 笔记在顶层，转写在 transcripts/，配图与 ZIP 在 notes/ 下
+    assert classify(P("课_2026-11-09_详细笔记.md")) == "notes"
+    assert classify(P("课_2026-11-09_缩略笔记.md")) == "notes"
+    assert classify(P("notes/assets/fig.jpg")) == "notes"
+    assert classify(P("notes/课_2026-11-09_笔记.zip")) == "notes"
+    assert classify(P("transcripts/a.srt")) == "transcript"
+    assert classify(P("transcripts/a.meta.json")) == "transcript"
+    # 顶层只认两份笔记，其余（包括 job.json 与不带笔记后缀的 .md）都归"其他"
+    assert classify(P("课_教室全景.md")) == "other"
+    assert classify(P("job.json")) == "other"
     assert classify(P("misc/readme.bin")) == "other"
 
 
@@ -128,7 +134,7 @@ def test_cleanup_removes_only_the_chosen_kinds_and_a_rerun_downloads_again(app):
     done = app.post("/api/v1/storage/cleanup", json={"job_ids": [job_id], "kinds": ["video"]}).json()
     assert done["freed"] == len(VIDEO) and done["jobs"][0]["removed"] == 1
     assert not (root / "media").exists()
-    assert list(root.glob("*.srt")) and list((root / "notes").glob("*.notes.md"))  # 转写与笔记保留
+    assert list((root / "transcripts").glob("*.srt")) and list(root.glob("*_详细笔记.md"))  # 转写与笔记保留
     assert not any(item["kind"] == "media" for item in app.get(f"/api/v1/jobs/{job_id}").json()["files"])
     assert "video" not in app.get("/api/v1/storage").json()["kinds"]
 

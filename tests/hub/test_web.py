@@ -146,42 +146,93 @@ def test_file_routes_serve_nested_unicode_filename(web):
 
 
 def test_markdown_preview_renders_safe_local_images_and_companion_link(web):
-    notes = web.output / "notes"
-    assets = notes / "课堂.assets"
+    assets = web.output / "notes" / "assets"
     assets.mkdir(parents=True)
     image = assets / "画面 1.jpg"
     image.write_bytes(b"image-fixture")
-    (notes / "课堂.notes.md").write_text("# 详细版\n", encoding="utf-8")
-    brief = notes / "课堂.brief.md"
+    (web.output / "课堂_详细笔记.md").write_text("# 详细版\n", encoding="utf-8")
+    brief = web.output / "课堂_缩略笔记.md"
     brief.write_text(
-        "# 缩略版\n\n![课堂](课堂.assets/画面%201.jpg)\n\n"
-        "[详细版](课堂.notes.md)\n\n<script>alert(1)</script>\n\n"
+        "# 缩略版\n\n![课堂](notes/assets/画面%201.jpg)\n\n"
+        "[详细版](课堂_详细笔记.md)\n\n<script>alert(1)</script>\n\n"
         "![外部](https://example.com/private.jpg)\n\n"
         "![越界](../../output-other/secret.txt)\n",
         encoding="utf-8",
     )
-    status, headers, body = web.request("GET", "/api/v1/jobs/probe/preview?rel=" + quote("notes/课堂.brief.md"))
+    status, headers, body = web.request("GET", "/api/v1/jobs/probe/preview?rel=" + quote("课堂_缩略笔记.md"))
     assert status == 200
     html = json.loads(body)["html"]
     assert "<h1>缩略版</h1>" in html
-    assert 'data-note-rel="notes/课堂.notes.md"' in html
+    assert 'data-note-rel="课堂_详细笔记.md"' in html
     assert "<script>" not in html and "&lt;script&gt;" in html
     assert 'src="https://' not in html and 'src="../../' not in html
     assert "&amp;inline=1" in html
     status, headers, body = web.request(
-        "GET", "/api/v1/jobs/probe/file?rel=" + quote("notes/课堂.assets/画面 1.jpg") + "&inline=1"
+        "GET", "/api/v1/jobs/probe/file?rel=" + quote("notes/assets/画面 1.jpg") + "&inline=1"
     )
     assert status == 200 and body == b"image-fixture"
     assert headers["Content-Disposition"].startswith("inline;")
     assert headers["X-Content-Type-Options"] == "nosniff"
 
 
+def test_markdown_preview_resolves_images_of_a_top_level_note(web):
+    assets = web.output / "notes" / "assets"
+    assets.mkdir(parents=True)
+    (assets / "00-01-00-abc.jpg").write_bytes(b"image-fixture")
+    (web.output / "课_2026-11-09_详细笔记.md").write_text("# 详细版\n", encoding="utf-8")
+    (web.output / "课_2026-11-09_缩略笔记.md").write_text(
+        "# 缩略版\n\n![画面](notes/assets/00-01-00-abc.jpg)\n\n[完整版](<课_2026-11-09_详细笔记.md>)\n",
+        encoding="utf-8",
+    )
+    status, headers, body = web.request("GET", "/api/v1/jobs/probe/preview?rel=" + quote("课_2026-11-09_缩略笔记.md"))
+    assert status == 200
+    html = json.loads(body)["html"]
+    # 配图改走文件接口，指回详细版的链接带上详细版的相对路径
+    assert quote("notes/assets/00-01-00-abc.jpg", safe="") in html and "图片不可用" not in html
+    assert 'data-note-rel="课_2026-11-09_详细笔记.md"' in html
+    status, headers, body = web.request(
+        "GET", "/api/v1/jobs/probe/file?rel=" + quote("notes/assets/00-01-00-abc.jpg") + "&inline=1"
+    )
+    assert status == 200 and body == b"image-fixture"
+
+
+def test_file_listing_marks_top_level_notes_and_keeps_support_files(web):
+    from course2md.pipeline import JobResult
+
+    detailed = web.output / "课_2026-11-09_详细笔记.md"
+    brief = web.output / "课_2026-11-09_缩略笔记.md"
+    (web.output / "notes" / "assets").mkdir(parents=True)
+    (web.output / "transcripts").mkdir()
+    for relative in (
+        detailed.name,
+        brief.name,
+        "notes/课_2026-11-09_笔记.zip",
+        "notes/assets/slide.jpg",
+        "notes/课_2026-11-09.lock",
+        "transcripts/课.srt",
+    ):
+        (web.output / relative).write_bytes(b"fixture")
+    files = collect_files(JobResult(output_dir=web.output, notes=detailed, detailed_notes=detailed, brief_notes=brief))
+    assert [(item["rel"], item["kind"]) for item in files[:3]] == [
+        (detailed.name, "notes"),
+        (brief.name, "notes"),
+        ("notes/课_2026-11-09_笔记.zip", "bundle"),
+    ]
+    assert {item["rel"] for item in files} == {
+        detailed.name,
+        brief.name,
+        "notes/课_2026-11-09_笔记.zip",
+        "notes/assets/slide.jpg",
+        "transcripts/课.srt",
+    }  # 锁文件不列出
+
+
 def test_file_listing_keeps_both_notes_bundle_and_images(web):
     from course2md.pipeline import JobResult
 
-    detailed = web.output / "lecture.notes.md"
-    brief = web.output / "lecture.brief.md"
-    for name in (detailed.name, brief.name, "lecture.notes.zip", "slide.jpg", "lecture.notes.md.lock"):
+    detailed = web.output / "lecture_详细笔记.md"
+    brief = web.output / "lecture_缩略笔记.md"
+    for name in (detailed.name, brief.name, "lecture_笔记.zip", "slide.jpg", "lecture.lock"):
         (web.output / name).write_bytes(b"fixture")
     work = web.output / "agent-workspace"
     work.mkdir()
@@ -238,7 +289,7 @@ def test_followup_queue_is_idempotent_and_survives_restart(tmp_path, monkeypatch
     root = tmp_path / "output"
     work = root / "notes" / "agent-workspace" / "one"
     work.mkdir(parents=True)
-    detailed, brief = root / "课.notes.md", root / "课.brief.md"
+    detailed, brief = root / "课_详细笔记.md", root / "课_缩略笔记.md"
     detailed.write_text("# 详细版\n", encoding="utf-8")
     brief.write_text("# 缩略版\n", encoding="utf-8")
     (work / "lesson.json").write_text("{}", encoding="utf-8")
@@ -336,9 +387,10 @@ def _fake_resolver():
 
 def _write_result(folder: Path, *, complete: bool) -> None:
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / "旧.srt").write_text("1\n", encoding="utf-8")
+    (folder / "transcripts").mkdir(exist_ok=True)
+    (folder / "transcripts" / "旧.srt").write_text("1\n", encoding="utf-8")
     if complete:
-        note = folder / "旧.notes.md"
+        note = folder / "旧_详细笔记.md"
         note.write_text("# 旧笔记\n", encoding="utf-8")
         (folder / "job.json").write_text(json.dumps({"detailed_notes": str(note)}), encoding="utf-8")
 
@@ -699,7 +751,7 @@ def test_failed_followup_keeps_completed_course_usable(tmp_path, monkeypatch):
     root = tmp_path / "output"
     work = root / "notes" / "agent-workspace" / "one"
     work.mkdir(parents=True)
-    detailed, brief = root / "课.notes.md", root / "课.brief.md"
+    detailed, brief = root / "课_详细笔记.md", root / "课_缩略笔记.md"
     detailed.write_text("# 详细版\n", encoding="utf-8")
     brief.write_text("# 缩略版\n", encoding="utf-8")
     options = JobOptions(source="lecture.mp4", out_dir=root, llm=LlmConfig())

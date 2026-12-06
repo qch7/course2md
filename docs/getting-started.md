@@ -60,7 +60,7 @@ Windows 上也可以直接双击 `start.cmd`：首次运行用 uv 创建 `.venv`
 course2md list "<课程回放链接或视频目录>"                         # 查看课次与机位
 course2md run "<课程回放链接>" -o .\计算机网络 --session <课次> --views 1,5
 course2md run .\lecture.mp4 -o .\out --no-ai --formats srt,txt,md   # 只转写
-course2md refine .\out\lecture.srt -o .\out\lecture.notes.md        # 已有转写稿，只重新整理
+course2md refine .\out\lecture.srt -o .\out\lecture_详细笔记.md     # 已有转写稿，只重新整理（省略 -o 时写在转写稿旁）
 course2md refine .\out\lecture.srt --agent codex --media .\lecture.mp4
 ```
 

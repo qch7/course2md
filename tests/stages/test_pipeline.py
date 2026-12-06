@@ -46,6 +46,9 @@ def assert_media_outputs(result):
     for stem, paths in result.transcripts_by_media.items():
         assert set(paths) == {"srt", "txt", "md"}
         assert all(path.is_file() for path in paths.values())
+        # 转写稿与元信息都收在 transcripts/，课次目录顶层留给笔记
+        assert all(path.parent == result.output_dir / "transcripts" for path in paths.values())
+        assert (result.output_dir / "transcripts" / f"{stem}.meta.json").is_file()
         segments = parse_srt(paths["srt"].read_text(encoding="utf-8"))
         assert len(segments) == 2
         assert ("教室" if stem == "lecture_room" else "屏幕") in segments[0].text
@@ -72,7 +75,35 @@ def test_builtin_notes_use_one_audio_timeline(media_pipeline, monkeypatch):
     assert result.notes == result.detailed_notes
     assert result.detailed_notes.read_text(encoding="utf-8") == "# 详细版\n"
     assert "缩略版" in result.brief_notes.read_text(encoding="utf-8")
+    # 没有课程名与日期时用主音轨名兜底；顶层只有两份笔记和 job.json
+    assert result.detailed_notes == result.output_dir / "lecture_room_详细笔记.md"
+    assert result.brief_notes == result.output_dir / "lecture_room_缩略笔记.md"
+    top_files = sorted(path.name for path in result.output_dir.iterdir() if path.is_file())
+    assert top_files == sorted(["job.json", "lecture_room_详细笔记.md", "lecture_room_缩略笔记.md"])
     assert_media_outputs(result)
+
+
+def test_notes_are_named_after_course_and_date_not_the_camera_view(media_pipeline, monkeypatch):
+    from course2md.refine import lesson
+
+    captured = {}
+
+    def build_notes(segments, title, *args, **kwargs):
+        captured["title"] = title
+        return NotePair("# 详细版\n", "# 缩略版\n")
+
+    monkeypatch.setattr(lesson, "build_note_pair", build_notes)
+    media_pipeline.course, media_pipeline.session_date = "编译原理", "2026-11-09"
+    result = pipeline.run_job(media_pipeline)
+    # 笔记的一级标题与提示词里的课程名同样不带机位
+    assert captured["title"] == "编译原理 2026-11-09"
+    assert result.detailed_notes == result.output_dir / "编译原理_2026-11-09_详细笔记.md"
+    assert result.brief_notes == result.output_dir / "编译原理_2026-11-09_缩略笔记.md"
+    # 转写稿仍按机位命名，多机位靠它区分
+    assert {path.name for path in (result.output_dir / "transcripts").glob("*.srt")} == {
+        "lecture_room.srt",
+        "lecture_screen.srt",
+    }
 
 
 def test_agent_uses_primary_audio_and_keeps_frames_from_both_views(media_pipeline, monkeypatch):
@@ -145,7 +176,7 @@ def test_proofread_metadata_counts_changes_for_each_view(media_pipeline, monkeyp
     result = pipeline.run_job(media_pipeline)
     assert result.corrected == 3
     for stem, count in (("lecture_room", 2), ("lecture_screen", 1)):
-        meta = json.loads((result.output_dir / f"{stem}.meta.json").read_text(encoding="utf-8"))
+        meta = json.loads((result.output_dir / "transcripts" / f"{stem}.meta.json").read_text(encoding="utf-8"))
         assert meta["校对"] == f"AI 校对（{count} 处）"
 
 

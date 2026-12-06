@@ -29,6 +29,7 @@ from .config import (
     default_worker_dir,
     load_settings,
 )
+from .util.note_files import DETAILED_SUFFIX
 from .util.text import hhmmss
 
 STAGE_ORDER = ("解析", "下载", "音频", "转写", "输出", "整理", "完成")
@@ -307,7 +308,7 @@ def cmd_refine(args) -> int:
     if not segments:
         raise SystemExit(f"{path} 里没有解析到带时间戳的内容")
     title = args.title or path.stem
-    out = Path(args.out) if args.out else path.with_suffix(".notes.md")
+    out = Path(args.out) if args.out else path.with_name(f"{path.stem}{DETAILED_SUFFIX}")
 
     llm_cfg = replace(LlmConfig.from_env(), model=args.llm_model, base_url=args.llm_base)
     agent_cfg = _agent_from_args(args.agent, args)
@@ -317,9 +318,14 @@ def cmd_refine(args) -> int:
     root = ensure_dir(out.parent / "agent-workspace" / uuid.uuid4().hex)
     media = [Path(value) for value in args.media]
     if not media:
+        # 课次目录里转写稿在 transcripts/ 下，视频在课次目录的 media/；单独放置的转写稿则与 media/ 同级
+        folders = [path.parent / "media"]
+        if path.parent.name == "transcripts":
+            folders.append(path.parent.parent / "media")
         media = [
             candidate
-            for candidate in (path.parent / "media").glob(f"{path.stem}.*")
+            for folder in folders
+            for candidate in folder.glob(f"{path.stem}.*")
             if candidate.suffix.lower() in (".mp4", ".mkv", ".mov", ".webm", ".avi", ".flv", ".ts")
         ]
     frames = []
@@ -528,7 +534,7 @@ def _add_refine_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser])
     llm_env = LlmConfig.from_env()
     refine = sub.add_parser("refine", help="把已有转写稿整理成笔记")
     refine.add_argument("transcript", help=".srt 或 .md 转写稿")
-    refine.add_argument("-o", "--out", help="输出路径")
+    refine.add_argument("-o", "--out", help="详细版输出路径（默认在转写稿旁，名为 <转写稿名>_详细笔记.md）")
     refine.add_argument("--title", help="笔记标题")
     refine.add_argument("--llm-model", default=llm_env.model)
     refine.add_argument("--llm-base", default=llm_env.base_url)

@@ -106,7 +106,7 @@ def test_remote_worker_cleans_temp_files_and_prunes_stale_media_cache(tmp_path):
     (job_root / "media" / "video.mp4").write_bytes(b"mp4")
     (job_root / "audio" / "video.wav").write_bytes(b"wav")
     (job_root / "frames" / "f1.jpg").write_bytes(b"jpg")
-    (job_root / "notes" / "lecture.notes.md").write_text("# note", encoding="utf-8")
+    (job_root / "lecture_详细笔记.md").write_text("# note", encoding="utf-8")
     (job_root / "notes" / "agent-workspace" / "w1" / "context.json").write_text("{}", encoding="utf-8")
 
     node._cleanup_temp(job_root)

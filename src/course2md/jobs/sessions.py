@@ -18,6 +18,8 @@ from ..resolvers import (
     week_of,
 )
 from ..resolvers.base import Resolver, SessionInfo
+from ..stages.output import TRANSCRIPT_DIR
+from ..util.note_files import is_note_file
 from ..util.text import safe_name
 from .records import ExistingResult, ResolvedCourse, SessionRecord
 
@@ -45,20 +47,20 @@ def existing_result(folder: Path) -> ExistingResult | None:
         if not folder.is_dir():
             return None
         entries = list(folder.iterdir())
+        # 转写稿在 transcripts/ 里：只转写完就中断的课次，顶层还没有任何文件
+        transcripts = list((folder / TRANSCRIPT_DIR).iterdir()) if (folder / TRANSCRIPT_DIR).is_dir() else []
     except OSError:
         return None
-    if not any(entry.is_file() for entry in entries):
+    if not any(entry.is_file() for entry in (*entries, *transcripts)):
         return None
     notes: list[str] = []
     updated = 0.0
-    note_dir = folder / "notes"
-    note_entries = [*entries, *note_dir.glob("*.md")]
-    for path in note_entries:
+    for path in [*entries, *transcripts]:
         try:
             updated = max(updated, path.stat().st_mtime)
         except OSError:
             continue
-        if path.is_file() and path.name.endswith((".notes.md", ".brief.md")):
+        if path.is_file() and is_note_file(path.name):
             notes.append(path.relative_to(folder).as_posix())
     complete = False
     manifest = folder / "job.json"

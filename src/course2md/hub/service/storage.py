@@ -17,6 +17,8 @@ from ...core.accounts import LOCAL_USER, User
 from ...jobs.job import ACTIVE_STATUSES, Job, collect_files
 from ...jobs.manager import JobManager
 from ...pipeline import JobResult
+from ...stages.output import TRANSCRIPT_DIR
+from ...util.note_files import is_note_file
 from .common import get_job, visible
 
 # 产物类型：展示名、能否清理、清理后的影响
@@ -39,7 +41,6 @@ CATALOG: dict[str, dict[str, Any]] = {
 }
 CLEANABLE = tuple(kind for kind, info in CATALOG.items() if info["cleanable"])
 MAX_JOBS_PER_CLEANUP = 200
-_TRANSCRIPT_SUFFIXES = (".srt", ".vtt", ".txt", ".md", ".json")
 
 
 def classify(relative: PurePosixPath) -> str:
@@ -54,8 +55,10 @@ def classify(relative: PurePosixPath) -> str:
         return "frames"
     if top == "notes":
         return "workspace" if len(parts) > 1 and parts[1] == "agent-workspace" else "notes"
-    if len(parts) == 1 and relative.suffix.lower() in _TRANSCRIPT_SUFFIXES:
+    if top == TRANSCRIPT_DIR:
         return "transcript"
+    if len(parts) == 1 and is_note_file(relative.name):
+        return "notes"
     return "other"
 
 

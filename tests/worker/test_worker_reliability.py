@@ -106,7 +106,7 @@ def test_stopping_worker_returns_task_to_queue_for_restart(tmp_path, monkeypatch
 def test_lost_lease_during_staging_cannot_overwrite_existing_notes(tmp_path, monkeypatch, reason):
     manager = JobManager(tmp_path / "db.sqlite3", builtin_worker=False)
     root = tmp_path / "course"
-    target = root / "notes" / "course.notes.md"
+    target = root / "course_详细笔记.md"
     target.parent.mkdir(parents=True)
     target.write_text("保留现有笔记", encoding="utf-8")
     queue = manager.queue
@@ -131,7 +131,7 @@ def test_lost_lease_during_staging_cannot_overwrite_existing_notes(tmp_path, mon
         response = client.post(
             f"/api/v1/worker/tasks/{task}/complete",
             headers={"Authorization": f"Bearer {token}"},
-            json={"output": {}, "files": {"notes/course.notes.md": digest}},
+            json={"output": {}, "files": {"course_详细笔记.md": digest}},
         )
         assert response.status_code == 409
         assert target.read_text(encoding="utf-8") == "保留现有笔记"

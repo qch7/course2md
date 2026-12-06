@@ -12,6 +12,7 @@ from .artifacts import Transcript, TranscriptFiles
 from .base import ArtifactRef, BaseStage, StageContext
 
 TRANSCRIPT_FORMATS = ("srt", "vtt", "txt", "md", "json")
+TRANSCRIPT_DIR = "transcripts"  # 转写稿所在子目录；存储统计也按这个名字归类（见 hub/service/storage.py）
 
 
 def check_formats(formats: tuple[str, ...] | list[str]) -> None:
@@ -40,7 +41,8 @@ class OutputStage(BaseStage[list[Transcript], list[TranscriptFiles]]):
 
     def run(self, ctx: StageContext, inputs: list[Transcript]) -> list[TranscriptFiles]:
         options = ctx.options
-        ensure_dir(options.out_dir)
+        # 课次目录顶层留给笔记，转写稿与元信息收进 transcripts/
+        transcript_dir = ensure_dir(options.out_dir / TRANSCRIPT_DIR)
         results: list[TranscriptFiles] = []
         for index, item in enumerate(inputs, 1):
             meta = dict(item.meta)
@@ -48,10 +50,10 @@ class OutputStage(BaseStage[list[Transcript], list[TranscriptFiles]]):
             paragraphs = merge_paragraphs(item.segments)
             ctx.progress("输出", 0.66 + index * 0.01, f"写出 {item.stem} 的转写文件", None)
             files = {
-                fmt: write_format(options.out_dir, item.stem, fmt, item.segments, paragraphs, item.stem, meta)
+                fmt: write_format(transcript_dir, item.stem, fmt, item.segments, paragraphs, item.stem, meta)
                 for fmt in options.formats
             }
-            meta_path = options.out_dir / f"{item.stem}.meta.json"
+            meta_path = transcript_dir / f"{item.stem}.meta.json"
             meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
             results.append(TranscriptFiles(stem=item.stem, files=files, meta_path=meta_path))
         return results

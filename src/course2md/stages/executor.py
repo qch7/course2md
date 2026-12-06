@@ -184,7 +184,7 @@ class QueueExecutor:
         except (OSError, ValueError, KeyError, TypeError):
             return None
         output = declared.from_legacy(stored) if legacy else stored
-        if not _cached_files_exist(output):
+        if not cached_files_exist(output):
             return None
         label = declared.display_name()
         ctx.progress(label, previous["progress"]["fraction"], f"复用之前的{label}结果", None)
@@ -214,7 +214,7 @@ class QueueExecutor:
 
     def _usable(self, task: dict[str, Any]) -> bool:
         try:
-            return _cached_files_exist(decode(self.queue.output(task)))
+            return cached_files_exist(decode(self.queue.output(task)))
         except (OSError, ValueError, KeyError, TypeError):
             return False
 
@@ -317,10 +317,10 @@ def rebuild_task_error(task: dict[str, Any]) -> Exception:
     return rebuild_error(error_type, message) or StageFailed(message, error_type)
 
 
-def _cached_files_exist(output: Any) -> bool:
+def cached_files_exist(output: Any) -> bool:
     """转写正文保存在 JSON 中，可不依赖原视频；截图、笔记等必须仍可读取。"""
     if isinstance(output, list):
-        return all(_cached_files_exist(item) for item in output)
+        return all(cached_files_exist(item) for item in output)
     if isinstance(output, MediaFile):
         # 下载阶段的价值就是这份视频：已被清理时必须重新下载，不能当作缓存命中
         return not output.remote or output.path.is_file()
@@ -360,4 +360,13 @@ def _notes_usable(output: Notes) -> bool:
     return True
 
 
-__all__ = ["STAGE_LABELS", "Executor", "LocalExecutor", "QueueExecutor", "StageFailed", "Suspended", "stage_label"]
+__all__ = [
+    "STAGE_LABELS",
+    "Executor",
+    "LocalExecutor",
+    "QueueExecutor",
+    "StageFailed",
+    "Suspended",
+    "cached_files_exist",
+    "stage_label",
+]

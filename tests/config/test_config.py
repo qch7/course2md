@@ -124,7 +124,7 @@ def test_refine_writes_stage_timings(tmp_path, monkeypatch, backend):
     assert record["images_used"] == 0
     assert record["timings_seconds"] == {"organize": 3, "total": 5}
     assert output.read_text(encoding="utf-8") == "# 课程笔记\n"
-    assert "缩略版" in output.with_name("notes.brief.md").read_text(encoding="utf-8")
+    assert "缩略版" in output.with_name("notes_缩略笔记.md").read_text(encoding="utf-8")
 
 
 def test_default_worker_dir_prefers_env_then_cwd(tmp_path, monkeypatch):

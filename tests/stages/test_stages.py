@@ -59,7 +59,7 @@ def _media(**kwargs) -> MediaFile:
         FrameSet(stem="a", frames=[Frame(1.0, Path("frames/a_1.jpg"))], index=Path("frames/index-a.md")),
         FrameSet(stem="b"),
         TranscriptFiles(stem="a", files={"srt": Path("a.srt")}, meta_path=Path("a.meta.json")),
-        Notes(detailed=Path("notes/a.notes.md"), brief=Path("notes/a.brief.md"), workspace=None),
+        Notes(detailed=Path("a_详细笔记.md"), brief=Path("a_缩略笔记.md"), workspace=None),
     ],
 )
 def test_artifacts_round_trip_through_json(artifact):
