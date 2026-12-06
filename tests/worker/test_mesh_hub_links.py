@@ -154,7 +154,8 @@ def test_auth_failure_stops_retrying(tmp_path):
     try:
         link = mgr.add_link("https://hub.example.com", "c2m_badtoken123456")
         assert _wait_until(lambda: mgr.get_link(link["id"])["status"] == "auth_failed")
-        time.sleep(0.2)
+        # 线程结束才说明不会再重试
+        assert _wait_until(lambda: not mgr._sessions[link["id"]].is_active())
         assert calls["register"] == 1
         assert "令牌无效" in mgr.get_link(link["id"])["last_error"]
     finally:

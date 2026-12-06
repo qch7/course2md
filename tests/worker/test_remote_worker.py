@@ -489,11 +489,11 @@ def test_the_node_copy_is_kept_while_the_hub_video_is_cleaned(deployment):
 
 def test_nothing_is_cleaned_when_the_job_stops_before_organize(deployment):
     job = _run_job(deployment, delete_video=True, delete_node_video=True, until="download")
-    time.sleep(0.5)
-    assert _hub_video(deployment).read_bytes() == b"video"  # 还要继续处理，视频都留着
-    assert (deployment.node_dir / job["id"] / "media" / "lecture.mp4").is_file()
+    # 清理任务在课次标记完成之前同步派出，所以此时的任务清单已是最终结果：没有清理任务，视频就不会被删
     stages = [task["stage"] for task in deployment.manager.queue.tasks_for_job(job["id"])]
     assert "cleanup" not in stages and "node_cleanup" not in stages
+    assert _hub_video(deployment).read_bytes() == b"video"  # 还要继续处理，视频都留着
+    assert (deployment.node_dir / job["id"] / "media" / "lecture.mp4").is_file()
 
 
 def test_stages_that_do_not_read_the_video_are_not_given_it_as_an_input(deployment, tmp_path):

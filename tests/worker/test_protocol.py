@@ -129,7 +129,8 @@ def test_a_link_to_a_mismatched_hub_stops_with_a_clear_status(tmp_path):
     try:
         link = manager.add_link("https://hub.example.com", "c2m_sometoken123456")
         assert _wait_until(lambda: manager.get_link(link["id"])["status"] == "version_mismatch")
-        time.sleep(0.2)
+        # 线程结束才说明不会再重连
+        assert _wait_until(lambda: not manager._sessions[link["id"]].is_active())
         assert calls["register"] == 1
         snapshot = manager.get_link(link["id"])
         assert "Hub 的版本过旧" in snapshot["last_error"]
