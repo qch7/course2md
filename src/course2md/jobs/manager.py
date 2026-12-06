@@ -11,32 +11,35 @@ import uuid
 from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, TypeVar, cast
+from typing import Any, TypeVar, cast
 
 from ..config import (
     default_out_dir,
     default_worker_dir,
 )
+from ..core.db import Database
 from ..core.queue import TaskQueue
 from ..core.versions import NoteVersions
 from ..pipeline import JobResult, run_job
+from ..refine import conversation  # 按模块引用：测试按定义处替换 continue_notes
 from ..resolvers import (
     course_identity,
 )
+from ..stages.artifacts import ChatInput
+from ..stages.base import StageContext
+from ..stages.chat import ChatStage
 from ..stages.executor import QueueExecutor, Suspended
 from ..stages.options import JobOptions
 from ..stages.registry import PIPELINE_STAGES, stage_label
 from ..storage import LocalFileStore
+from ..worker import HubLinkManager, LocalNodeManager, WorkerRunner, detect_capabilities
+from ..worker.local import BUILTIN_ID
 from .job import ChatRequest, Job, collect_files
 from .records import CourseRecord, CourseView, MessageRecord, SessionView
 from .serialization import job_from_record, job_to_record
 from .sessions import existing_result
 from .trash import TrashService
 from .workspace_store import WorkspaceStore
-
-if TYPE_CHECKING:
-    from ..refine.conversation import Reply
-    from ..worker import LocalNodeManager, WorkerRunner
 
 FORMATS = ("srt", "vtt", "txt", "md", "json")
 
@@ -71,8 +74,6 @@ class JobManager:
         self._runners: dict[str, threading.Thread] = {}
         data_dir = store_path.parent if store_path else Path(default_out_dir()).expanduser().resolve() / ".course2md"
         if database_url:
-            from ..core.db import Database
-
             self.store = WorkspaceStore(data_dir / "workspace.sqlite3", db=Database(database_url))
         else:
             self.store = WorkspaceStore(store_path or data_dir / "workspace.sqlite3")
@@ -87,9 +88,6 @@ class JobManager:
         self.queue = TaskQueue(self.store.db, LocalFileStore(data_dir / "objects"))
         self.trash = TrashService(self, self._closing)
         self.versions = NoteVersions(self.store.db, self.queue.store)
-        from ..worker import HubLinkManager, LocalNodeManager, detect_capabilities
-        from ..worker.local import BUILTIN_ID
-
         self._worker_resources: dict = {}
         self._worker_exec_lock = threading.Lock()
         self.local_nodes: LocalNodeManager | None = None
@@ -439,16 +437,11 @@ class JobManager:
         workspace: Path,
         detailed: Path,
         options: JobOptions,
-    ) -> Reply:
+    ) -> conversation.Reply:
         """取得本轮回复：有任务队列时作为阶段派发给节点，否则在本进程内直接调用。
 
         workspace、detailed、options 由调用方校验后传入，避免这里再判空。
         """
-        from ..refine.conversation import continue_notes
-        from ..stages.artifacts import ChatInput
-        from ..stages.base import StageContext
-        from ..stages.chat import ChatStage
-
         if getattr(self, "queue", None):
             inputs = ChatInput(
                 workspace,
@@ -465,7 +458,7 @@ class JobManager:
                 stop_event=getattr(self, "_closing", None),
             )
             return executor.run(ChatStage(), StageContext(options, cancel=job.cancel, on_output=job.emit), inputs)
-        return continue_notes(
+        return conversation.continue_notes(
             workspace,
             request.text,
             history,
@@ -495,7 +488,7 @@ class JobManager:
                 {"id": uuid.uuid4().hex, "role": "assistant", "text": text, "status": current["status"]}
             )
 
-    def _chat_succeeded(self, job: Job, current: MessageRecord, reply: Reply) -> None:
+    def _chat_succeeded(self, job: Job, current: MessageRecord, reply: conversation.Reply) -> None:
         with job.locked():
             current["status"] = "done"
             job.status, job.stage, job.message = "done", "完成", "两版笔记已更新" if reply.updated else "回复完成"

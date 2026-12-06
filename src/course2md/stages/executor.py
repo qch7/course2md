@@ -200,7 +200,7 @@ class QueueExecutor:
         while True:
             if self.stop_event is not None and self.stop_event.is_set():
                 raise Suspended()
-            self.queue.reap()
+            self.queue.reap_if_due()
             task = self.queue.get(task_id)
             if task is None:
                 raise StageFailed("阶段任务记录丢失")

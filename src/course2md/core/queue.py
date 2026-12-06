@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import secrets
+import threading
 import time
 import uuid
 from collections.abc import Callable
@@ -23,6 +24,9 @@ from .db import Database
 from .models import ArtifactRow, NoteVersionRow, TaskEventRow, TaskRow, WorkerRow
 
 DEFAULT_LEASE = 60.0
+# 等待阶段完成的编排线程每 0.2 秒轮询一次，每个课次一条。租约以分钟计，几秒内收回过期租约就够了；
+# 每次轮询都扫一遍租约会在 SQLite 单写者下放大锁竞争。
+REAP_INTERVAL = 2.0
 UPLOAD_STALE_SECONDS = 24 * 3600.0  # 分块上传暂存超过这么久没有新分块，视为放弃
 
 # 节点与 Hub 之间的阶段约定版本：阶段拆分、输入输出或文件传输方式发生不兼容变化时加一。
@@ -114,6 +118,8 @@ class TaskQueue:
         self.db = db
         self.store = store
         self.cipher = cipher or FieldCipher.from_env()
+        self._reap_lock = threading.Lock()
+        self._last_reap = float("-inf")
 
     # ------------------------------------------------------------ 提交与查询
     def enqueue(
@@ -663,6 +669,15 @@ class TaskQueue:
                 .where(TaskRow.id == task_id, TaskRow.status == "leased")
                 .values(cancel_requested=True, updated_at=now)
             )
+
+    def reap_if_due(self, interval: float = REAP_INTERVAL) -> int:
+        """距上次收回超过 interval 秒时才收回过期租约，供高频轮询使用；所有课次共用同一个节流。"""
+        now = time.monotonic()
+        with self._reap_lock:
+            if now - self._last_reap < interval:
+                return 0
+            self._last_reap = now
+        return self.reap()
 
     def reap(self) -> int:
         """收回过期租约：未超过次数上限的回到队列，否则标记失败。"""

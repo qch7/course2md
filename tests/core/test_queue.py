@@ -222,3 +222,16 @@ def test_releasing_a_lease_does_not_count_as_a_failed_attempt(queue):
     time.sleep(0.05)
     queue.reap()
     assert queue.get(task_id)["status"] == "pending"
+
+
+def test_polling_reaps_expired_leases_at_most_once_per_interval(tmp_path, monkeypatch):
+    """每个课次的编排线程 0.2 秒轮询一次：收回过期租约要节流，不能每次轮询都扫一遍任务表。"""
+    queue = TaskQueue(Database.at(tmp_path / "tasks.sqlite3"), LocalFileStore(tmp_path / "objects"))
+    calls = []
+    monkeypatch.setattr(queue, "reap", lambda: calls.append(1) or 0)
+    clock = iter([100.0, 100.5, 101.9, 102.1])
+    monkeypatch.setattr("course2md.core.queue.time.monotonic", lambda: next(clock))
+    for _ in range(4):
+        queue.reap_if_due(2.0)
+    assert len(calls) == 2
+    queue.db.dispose()

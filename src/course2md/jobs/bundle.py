@@ -964,11 +964,6 @@ def _undo_install(staging: Path, target_dir: Path, replaced: Path | None) -> Non
         pass
 
 
-def _busy(job: Job) -> bool:
-    with job.locked():
-        return job.status in ACTIVE_STATUSES or bool(job.pending_messages)
-
-
 def _install_entry(
     ctx: _ImportContext,
     entry: dict[str, Any],
@@ -986,7 +981,7 @@ def _install_entry(
     """
     existing = target.existing
     with ctx.manager.locked():
-        if target.overwrite and existing is not None and _busy(existing):
+        if target.overwrite and existing is not None and existing.busy():
             return None, None
         replaced = _install_staged(staging, target.target_dir, replace_existing=target.overwrite)
         try:
