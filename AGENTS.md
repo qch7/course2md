@@ -105,6 +105,7 @@ uv run python scripts/export_openapi.py # 改 Hub 接口后重新导出 OpenAPI
 - **路径**：使用 `pathlib.Path`；写文件显式指定 `encoding="utf-8"`；覆盖写入时先写临时文件，再原子替换。
 - **错误**：
   - 用户能理解、能处理的失败，抛 `errors.Course2mdError` 的子类（如 `ResolverError`、`LlmError`、`AgentError`），消息写清原因和下一步；
+  - 用户提交的参数或文件有误时抛 `errors.InvalidRequest`（Hub 回 400），不要用裸 `ValueError`：裸 `ValueError` 会被记录调用栈、当作可能的程序缺陷；HTTP 状态码由接口层按异常类型决定，业务层的异常不带状态码；
   - 子类会按类名自动登记，节点上的失败到 Hub 后还原为同一类型，所以类名在包内必须唯一；
   - 程序缺陷不要包装成业务错误；
   - 只在边界处使用 `except Exception`（插件调用、任务主循环、后台线程），并写 `# noqa: BLE001  原因`。
