@@ -92,37 +92,49 @@ export function courseBundleUrl(courseId: string, jobIds?: string[], includeCach
   return `/api/v1/courses/${encodeURIComponent(courseId)}/bundle${params.length ? `?${params.join("&")}` : ""}`;
 }
 
-export async function importBundle(
+/**
+ * 以原始字节上传文件（产物包、插件包）。不经过 openapi-fetch，所以自己处理它的中间件做的事：
+ * 登录失效通知、旧会话的响应作废，并把非 JSON 的错误响应（反向代理的 413、HTML 错误页）转成 ApiError，
+ * 而不是让 response.json() 抛出看不懂的 SyntaxError。
+ */
+async function uploadFile<T>(url: string, file: File): Promise<T> {
+  const epoch = sessionEpoch;
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: file,
+    });
+  } catch {
+    throw new ApiError("无法连接服务器，请检查网络后重试", 0);
+  }
+  if (epoch !== sessionEpoch) throw new Error("登录状态已变更，请重试");
+  if (response.status === 401) window.dispatchEvent(new CustomEvent("course2md:unauthorized"));
+  const text = await response.text();
+  let payload: unknown;
+  try {
+    payload = text ? JSON.parse(text) : undefined;
+  } catch {
+    payload = undefined;
+  }
+  const body = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+  if (response.ok && payload !== undefined) return payload as T;
+  if (typeof body.error === "string") throw new ApiError(body.error, response.status, body);
+  if (response.status === 413) {
+    throw new ApiError("文件超过服务器或反向代理允许的上传大小，请联系管理员调大上限", 413);
+  }
+  const reason = response.ok ? "服务器返回的内容无法识别" : `请求失败（HTTP ${response.status}）`;
+  throw new ApiError(`${reason}，可能是反向代理拦截了请求`, response.status);
+}
+
+export function importBundle(
   file: File,
   conflict: "skip" | "overwrite" | "copy" = "skip",
 ): Promise<BundleImportResponse> {
-  const response = await fetch(`/api/v1/bundles/import?conflict=${encodeURIComponent(conflict)}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/octet-stream" },
-    body: file,
-  });
-  const payload = await response.json();
-  return unwrap<BundleImportResponse>(
-    Promise.resolve({
-      data: response.ok ? payload : undefined,
-      error: response.ok ? undefined : payload,
-      response,
-    }),
-  );
+  return uploadFile(`/api/v1/bundles/import?conflict=${encodeURIComponent(conflict)}`, file);
 }
 
-export async function importPlugin(file: File): Promise<PluginsResponse> {
-  const response = await fetch(`/api/v1/plugins/import?filename=${encodeURIComponent(file.name)}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/octet-stream" },
-    body: file,
-  });
-  const payload = await response.json();
-  return unwrap<PluginsResponse>(
-    Promise.resolve({
-      data: response.ok ? payload : undefined,
-      error: response.ok ? undefined : payload,
-      response,
-    }),
-  );
+export function importPlugin(file: File): Promise<PluginsResponse> {
+  return uploadFile(`/api/v1/plugins/import?filename=${encodeURIComponent(file.name)}`, file);
 }
