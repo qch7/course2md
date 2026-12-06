@@ -1,6 +1,6 @@
 // 计算服务页用到的纯函数：状态映射、主机名与节点命令解析。不依赖组件状态，便于单独测试。
 import type { LocalNode, Worker } from "@/api/client";
-import type { MeshStatus } from "@/components/MeshTopology.vue";
+import type { MeshStatus } from "@/utils/meshLayout";
 
 export const linkStatusLabels: Record<string, string> = {
   online: "在线",

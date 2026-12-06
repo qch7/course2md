@@ -2,7 +2,8 @@
 import { reactive, ref } from "vue";
 
 import { client, type TransferPeer, unwrap } from "@/api/client";
-import type ConfirmDialog from "@/components/ConfirmDialog.vue";
+import { useAsyncAction } from "@/composables/useAsyncAction";
+import type { ConfirmHandle } from "@/composables/useConfirm";
 import { showError, toast } from "@/stores/ui";
 
 // 对端 Hub 面板：保存、编辑、删除对端 Hub。
@@ -10,7 +11,7 @@ import { showError, toast } from "@/stores/ui";
 const props = defineProps<{
   peers: TransferPeer[];
   // 页面共用的确认对话框，避免页面里出现两个确认框实例
-  confirm: InstanceType<typeof ConfirmDialog> | null;
+  confirm: ConfirmHandle | null;
 }>();
 const emit = defineEmits<{
   changed: [];
@@ -22,15 +23,16 @@ const emit = defineEmits<{
 
 // ------------------------------------------------------------------ 对端 Hub 管理
 const showAddPeer = ref(false);
-const savingPeer = ref(false);
+const { pending: savingPeer, run } = useAsyncAction();
+// 删除很快完成，不显示进行中状态，只借用统一的报错处理
+const { run: runDelete } = useAsyncAction();
 const editingPeerId = ref<string | null>(null);
 const newPeer = reactive({ name: "", hub_url: "", token: "" });
 const editPeer = reactive({ name: "", hub_url: "", token: "" });
 
 async function addPeer(): Promise<void> {
   if (!newPeer.hub_url.trim()) return showError("请先填写对端 Hub 地址");
-  savingPeer.value = true;
-  try {
+  await run(async () => {
     const data = await unwrap(
       client.POST("/api/v1/transfer/peers", {
         body: {
@@ -47,11 +49,7 @@ async function addPeer(): Promise<void> {
     emit("changed");
     emit("saved", data.peer.id);
     toast("已保存对端 Hub");
-  } catch (error) {
-    showError(error);
-  } finally {
-    savingPeer.value = false;
-  }
+  });
 }
 
 function startEditPeer(peer: TransferPeer): void {
@@ -62,8 +60,7 @@ function startEditPeer(peer: TransferPeer): void {
 }
 
 async function saveEditPeer(peerId: string): Promise<void> {
-  savingPeer.value = true;
-  try {
+  await run(async () => {
     const body: Record<string, string> = {
       name: editPeer.name.trim(),
       hub_url: editPeer.hub_url.trim(),
@@ -78,11 +75,7 @@ async function saveEditPeer(peerId: string): Promise<void> {
     editingPeerId.value = null;
     emit("changed");
     toast("已更新对端 Hub");
-  } catch (error) {
-    showError(error);
-  } finally {
-    savingPeer.value = false;
-  }
+  });
 }
 
 async function deletePeer(peer: TransferPeer): Promise<void> {
@@ -93,7 +86,7 @@ async function deletePeer(peer: TransferPeer): Promise<void> {
     confirmText: "移除",
   });
   if (!ok) return;
-  try {
+  await runDelete(async () => {
     await unwrap(
       client.DELETE("/api/v1/transfer/peers/{peer_id}", { params: { path: { peer_id: peer.id } } }),
     );
@@ -101,9 +94,7 @@ async function deletePeer(peer: TransferPeer): Promise<void> {
     emit("changed");
     emit("deleted", peer.id);
     toast("已移除对端 Hub");
-  } catch (error) {
-    showError(error);
-  }
+  });
 }
 </script>
 

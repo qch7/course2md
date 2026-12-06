@@ -1,20 +1,15 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, useId } from "vue";
 
-interface Confirmation {
-  title: string;
-  message: string;
-  detail?: string;
-  confirmText?: string;
-}
+import type { ConfirmOptions } from "@/composables/useConfirm";
 
 const dialog = ref<HTMLDialogElement | null>(null);
-const content = ref<Confirmation>({ title: "", message: "" });
+const content = ref<ConfirmOptions>({ title: "", message: "" });
 const titleId = useId();
 const descriptionId = useId();
 let resolveConfirmation: ((confirmed: boolean) => void) | null = null;
 
-function open(confirmation: Confirmation): Promise<boolean> {
+function open(confirmation: ConfirmOptions): Promise<boolean> {
   if (!dialog.value || resolveConfirmation) return Promise.resolve(false);
   content.value = confirmation;
   dialog.value.returnValue = "";

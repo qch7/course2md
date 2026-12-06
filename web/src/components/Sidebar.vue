@@ -7,6 +7,7 @@ import { client, type Course, type Job, unwrap } from "@/api/client";
 import AppIcon from "@/components/AppIcon.vue";
 import BrandMark from "@/components/BrandMark.vue";
 import ConfirmDialog from "@/components/ConfirmDialog.vue";
+import { useConfirm } from "@/composables/useConfirm";
 import { dropJob, isBusy, store } from "@/stores/jobs";
 import { isAdmin, session } from "@/stores/session";
 import { cycleTheme, theme, themeLabels } from "@/stores/theme";
@@ -17,7 +18,7 @@ import { agentName, jobStatus, sessionLabel } from "@/utils/format";
 const route = useRoute();
 const router = useRouter();
 const search = ref("");
-const confirmation = ref<InstanceType<typeof ConfirmDialog> | null>(null);
+const { dialog: confirmation, confirm } = useConfirm();
 
 const hubLinks = useQuery({
   queryKey: ["hub-links"],
@@ -193,7 +194,7 @@ function go(to: Parameters<typeof router.push>[0]): void {
 /** 移入回收站（逻辑删除）：进行中的任务会被取消，30 天内可在回收站恢复。 */
 async function removeGroup(group: Group): Promise<void> {
   const busy = group.jobs.some(isBusy);
-  const confirmed = await confirmation.value?.open({
+  const confirmed = await confirm({
     title: "删除课程",
     message: `确定删除「${group.course.title}」？`,
     detail: busy
@@ -226,7 +227,7 @@ async function removeGroup(group: Group): Promise<void> {
 
 /** 只删除一个课次（进回收站，课程本身保留）；正在查看它时回到所属课程页。 */
 async function removeJob(group: Group, job: Job): Promise<void> {
-  const confirmed = await confirmation.value?.open({
+  const confirmed = await confirm({
     title: "删除课次",
     message: `确定删除「${sessionLabel(job) || job.title}」？`,
     detail: isBusy(job)

@@ -4,6 +4,7 @@ import MarkdownIt from "markdown-it";
 import { computed, ref, watch } from "vue";
 
 import { client, type Job, unwrap } from "@/api/client";
+import { useConfirm } from "@/composables/useConfirm";
 import { absorb, isBusy } from "@/stores/jobs";
 import { showError, toast } from "@/stores/ui";
 import { dateTime } from "@/utils/format";
@@ -11,7 +12,7 @@ import { dateTime } from "@/utils/format";
 import ConfirmDialog from "./ConfirmDialog.vue";
 
 const props = defineProps<{ job: Job }>();
-const confirmation = ref<InstanceType<typeof ConfirmDialog> | null>(null);
+const { dialog: confirmation, confirm } = useConfirm();
 const markdown = new MarkdownIt({ html: false, linkify: true });
 const versions = useQuery({
   queryKey: computed(() => ["versions", props.job.id]),
@@ -48,7 +49,7 @@ watch(kind, () => current.value && open(current.value));
 
 async function restore(version: number): Promise<void> {
   if (
-    !(await confirmation.value?.open({
+    !(await confirm({
       title: "恢复笔记版本",
       message: `把笔记恢复为第 ${version} 版？`,
       detail: "当前内容会作为历史版本保留。",
