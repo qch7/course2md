@@ -1,9 +1,4 @@
-"""课程产物包（.c2m.zip）的打包与导入。
-
-用于离线备份分享，也作为 Hub 间在线互传的统一数据格式。
-打包时剥离来源凭证与本机临时文件，把任务目录内的绝对路径改写为 ``job://`` 相对引用；
-导入时校验归档完整性与路径边界，在目标 Hub 还原课程、课次、笔记、配图、对话上下文与版本历史。
-"""
+"""导入产物包：校验归档完整性与路径边界，在暂存目录解压后于锁内安装，失败时还原。"""
 
 from __future__ import annotations
 
@@ -12,415 +7,41 @@ import hashlib
 import json
 import os
 import shutil
-import stat
 import sys
 import tempfile
 import time
 import uuid
 import zipfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any, cast
 
-from .. import __version__
-from ..agents import AgentConfig
-from ..config import LlmConfig
-from ..errors import InvalidRequest
-from ..pipeline import JobResult
-from ..resolvers import public_source
-from ..stages.codec import options_from_dict, options_to_dict
-from ..stages.options import JobOptions
-from ..util.job_refs import from_job_refs, resolve_relative, to_job_refs
-from ..util.text import safe_name
-from .job import ACTIVE_STATUSES, Job, collect_files
-from .manager import JobManager
-from .records import CourseRecord, MessageRecord
-from .stage_cache import collect_stage_cache, restore_stage_cache
-
-BUNDLE_FORMAT = "course2md-bundle"
-BUNDLE_VERSION = 1
-MAX_BUNDLE_BYTES = 512 * 1024 * 1024
-MAX_UNCOMPRESSED_BYTES = 1024 * 1024 * 1024
-MAX_MANIFEST_BYTES = 16 * 1024 * 1024
-MAX_BUNDLE_FILES = 5000
-CONFLICT_MODES = ("skip", "overwrite", "copy")
-
-_SKIP_TOP_DIRS = frozenset({"media", "audio", ".course2md"})
-_SKIP_SUFFIXES = (".wav", ".part", ".lock")
-_SKIP_WORKSPACE_DIRS = frozenset({"turns", "vision"})
-_SKIP_WORKSPACE_FILES = frozenset({"agent-session.json"})
-
-
-def _should_pack(relative: PurePosixPath) -> bool:
-    parts = relative.parts
-    if not parts:
-        return False
-    if parts[0] in _SKIP_TOP_DIRS:
-        return False
-    if relative.name.endswith(_SKIP_SUFFIXES):
-        return False
-    if "agent-workspace" in parts:
-        idx = parts.index("agent-workspace")
-        tail = parts[idx + 1 :]
-        if not tail:
-            return False
-        if relative.name in _SKIP_WORKSPACE_FILES:
-            return False
-        if any(segment in _SKIP_WORKSPACE_DIRS for segment in tail[:-1]):
-            return False
-    return True
-
-
-def _sanitize_messages(messages: Sequence[Mapping[str, Any]]) -> list[MessageRecord]:
-    cleaned: list[MessageRecord] = []
-    for item in messages:
-        if not isinstance(item, dict):
-            continue
-        status = str(item.get("status") or "done")
-        if status in ACTIVE_STATUSES:
-            status = "interrupted"
-        entry: MessageRecord = {
-            "id": str(item.get("id") or uuid.uuid4().hex),
-            "role": str(item.get("role") or "user"),
-            "text": str(item.get("text") or ""),
-            "status": status,
-        }
-        if "updated" in item:
-            entry["updated"] = bool(item["updated"])
-        cleaned.append(entry)
-    return cleaned
-
-
-def _portable_file_bytes(path: Path, relative: PurePosixPath, out_dir: Path) -> bytes:
-    """读取待打包文件，对 job.json 与 context.json 做路径便携化与来源脱敏。"""
-    raw = path.read_bytes()
-    if relative.as_posix() == "job.json":
-        try:
-            data = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
-            return raw
-        if isinstance(data, dict):
-            if isinstance(data.get("source"), str) and data["source"]:
-                data["source"] = public_source(data["source"])
-            data = to_job_refs(data, out_dir)
-            return (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-        return raw
-    if relative.name == "context.json" and "agent-workspace" in relative.parts:
-        try:
-            data = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
-            return raw
-        if isinstance(data, dict) and isinstance(data.get("figures"), dict):
-            data["figures"] = to_job_refs(data["figures"], out_dir)
-            return (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-        return raw
-    return raw
-
-
-def _serialize_course(course: CourseRecord | None, jobs: list[Job]) -> dict[str, Any] | None:
-    if course is None:
-        first = jobs[0] if jobs else None
-        if first is None:
-            return None
-        title = first.course or first.title or "导入课程"
-        return {
-            "origin_id": first.course_id or "",
-            "title": title,
-            "course": title,
-            "source": public_source(first.source) if first.source else "",
-            "resolver": "",
-            "resolver_label": "",
-            "view_options": [],
-            "term_start": "",
-            "term_source": "",
-            "updated_at": time.time(),
-            "sessions": [],
-        }
-    sessions: list[dict[str, Any]] = []
-    for session in course.get("sessions") or []:
-        if not isinstance(session, dict):
-            continue
-        folder = str(session.get("folder") or "")
-        folder_name = Path(folder).name if folder else ""
-        sessions.append(
-            {
-                "id": str(session.get("id") or ""),
-                "date": str(session.get("date") or ""),
-                "title": str(session.get("title") or ""),
-                "views": session.get("views"),
-                "week": session.get("week"),
-                "course": str(session.get("course") or course.get("course") or course.get("title") or ""),
-                "meta": dict(session.get("meta") or {}),
-                "folder_name": folder_name,
-            }
-        )
-    source = str(course.get("source") or "")
-    return {
-        "origin_id": str(course.get("id") or ""),
-        "title": str(course.get("title") or course.get("course") or "课程"),
-        "course": str(course.get("course") or course.get("title") or "课程"),
-        "source": public_source(source) if source else "",
-        "resolver": str(course.get("resolver") or ""),
-        "resolver_label": str(course.get("resolver_label") or ""),
-        "view_options": list(course.get("view_options") or []),
-        "term_start": str(course.get("term_start") or ""),
-        "term_source": str(course.get("term_source") or ""),
-        "updated_at": float(course.get("updated_at") or time.time()),
-        "sessions": sessions,
-    }
-
-
-@dataclass
-class _PackTotals:
-    """打包时累计的文件数与字节数；上限对整个产物包生效，因此在各课次间共享。"""
-
-    files: int = 0
-    size: int = 0
-
-
-def _check_exportable(jobs: list[Job]) -> None:
-    if not jobs:
-        raise InvalidRequest("没有可导出或传输的课次产物")
-    for job in jobs:
-        with job.locked():
-            if job.status in ACTIVE_STATUSES or job.pending_messages:
-                raise InvalidRequest(f"课次「{job.title}」正在处理中，请等待完成后再导出或传输")
-            if not job.out_dir.is_dir():
-                raise InvalidRequest(f"课次「{job.title}」的输出目录不存在，无法打包")
-
-
-def _job_manifest_entry(job: Job, key: str) -> tuple[Path, dict[str, Any]]:
-    """在任务锁内生成清单条目；来源与选项在此脱敏，目录内路径改写为 ``job://`` 引用。"""
-    with job.locked():
-        out_dir = job.out_dir.resolve()
-        job_source = public_source(job.source) if job.source else ""
-        serialized_options: dict[str, Any] | None = None
-        if job.options is not None:
-            raw_opts = options_to_dict(job.options)
-            if isinstance(raw_opts.get("source"), str) and raw_opts["source"]:
-                raw_opts["source"] = public_source(raw_opts["source"])
-            serialized_options = to_job_refs(raw_opts, out_dir)
-        serialized_result: dict[str, Any] | None = None
-        if job.result is not None:
-            raw_result = {
-                name: str(getattr(job.result, name)) if getattr(job.result, name) else None
-                for name in ("notes", "detailed_notes", "brief_notes", "note_workspace")
-            }
-            serialized_result = to_job_refs(raw_result, out_dir)
-        job_meta: dict[str, Any] = {
-            "key": key,
-            "origin_id": job.id,
-            "title": job.title,
-            "course": job.course,
-            "session_id": job.session_id,
-            "session_date": job.session_date,
-            "week": job.week,
-            "folder_name": out_dir.name,
-            "source": job_source,
-            "status": job.status if job.status not in ACTIVE_STATUSES else "done",
-            "stage": job.stage,
-            "progress": job.progress,
-            "message": job.message,
-            "error": job.error,
-            "agent": job.agent,
-            "agent_model": job.agent_model,
-            "timings": dict(job.timings),
-            "started_at": job.started_at,
-            "messages": _sanitize_messages(job.messages),
-            "revision": job.revision,
-            "options": serialized_options,
-            "result": serialized_result,
-            "versions": [],
-            "files": [],
-        }
-    return out_dir, job_meta
-
-
-def _pack_job_files(
-    archive: zipfile.ZipFile, key: str, job: Job, out_dir: Path, totals: _PackTotals
-) -> list[dict[str, Any]]:
-    """把课次目录下允许打包的文件写入归档，返回带校验和的文件清单。"""
-    file_records: list[dict[str, Any]] = []
-    for path in sorted(out_dir.rglob("*")):
-        if path.is_symlink() or not path.is_file():
-            continue
-        try:
-            resolved = path.resolve()
-        except OSError:
-            continue
-        if not resolved.is_relative_to(out_dir):
-            continue
-        rel = PurePosixPath(path.relative_to(out_dir).as_posix())
-        if not _should_pack(rel):
-            continue
-        payload = _portable_file_bytes(path, rel, out_dir)
-        totals.files += 1
-        totals.size += len(payload)
-        if totals.files > MAX_BUNDLE_FILES:
-            raise InvalidRequest(f"产物包文件数量超过上限（{MAX_BUNDLE_FILES}）")
-        if totals.size > MAX_UNCOMPRESSED_BYTES:
-            raise InvalidRequest("产物包内容总大小超过上限（1 GB）")
-        arcname = f"jobs/{key}/files/{rel.as_posix()}"
-        archive.writestr(arcname, payload)
-        file_records.append(
-            {
-                "rel": rel.as_posix(),
-                "size": len(payload),
-                "sha256": hashlib.sha256(payload).hexdigest(),
-            }
-        )
-    if not file_records:
-        raise InvalidRequest(f"课次「{job.title}」没有可打包的产物文件")
-    return file_records
-
-
-def _pack_versions(archive: zipfile.ZipFile, key: str, versions: Any, job_id: str) -> list[dict[str, Any]]:
-    """把笔记版本历史写入归档，返回版本清单。"""
-    version_entries: list[dict[str, Any]] = []
-    for ver in versions.export_all(job_id):
-        num = int(ver["version"])
-        detailed_arc = f"jobs/{key}/versions/v{num}.detailed.md"
-        detailed_bytes: bytes = ver["detailed_bytes"]
-        archive.writestr(detailed_arc, detailed_bytes)
-        brief_arc = ""
-        brief_bytes: bytes | None = ver["brief_bytes"]
-        if brief_bytes is not None:
-            brief_arc = f"jobs/{key}/versions/v{num}.brief.md"
-            archive.writestr(brief_arc, brief_bytes)
-        version_entries.append(
-            {
-                "version": num,
-                "label": str(ver["label"]),
-                "model": str(ver["model"]),
-                "created_at": float(ver["created_at"]),
-                "detailed_file": detailed_arc,
-                "brief_file": brief_arc,
-            }
-        )
-    return version_entries
-
-
-def _pack_stage_cache(
-    archive: zipfile.ZipFile, key: str, manager: JobManager, job: Job, totals: _PackTotals
-) -> list[dict[str, Any]]:
-    """把各阶段的缓存输出写入归档，返回阶段缓存清单；与文件共用同一份总量上限。"""
-    stage_entries: list[dict[str, Any]] = []
-    for meta, output in collect_stage_cache(manager, job):
-        payload = (json.dumps(output, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-        totals.files += 1
-        totals.size += len(payload)
-        if totals.files > MAX_BUNDLE_FILES or totals.size > MAX_UNCOMPRESSED_BYTES:
-            raise InvalidRequest("产物包内容超过上限，请取消「带上阶段缓存」后重试")
-        arcname = f"jobs/{key}/stages/{meta['stage']}.json"
-        archive.writestr(arcname, payload)
-        stage_entries.append(
-            {
-                **meta,
-                "file": arcname,
-                "sha256": hashlib.sha256(payload).hexdigest(),
-                "size": len(payload),
-            }
-        )
-    return stage_entries
-
-
-def export_bundle(
-    manager: JobManager,
-    jobs: list[Job],
-    target_path: Path,
-    *,
-    course: CourseRecord | None = None,
-    include_cache: bool = False,
-) -> dict[str, Any]:
-    """将一个或多个已完成课次任务打包为便携的 .c2m.zip 产物包。
-
-    include_cache 为 True 时同时带上各阶段的输出（转写、画面、校对结果等），
-    目标 Hub 导入后可以直接从中间阶段重新运行，不必重新下载与转写。
-    """
-    _check_exportable(jobs)
-
-    target_path = Path(target_path)
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(dir=target_path.parent, prefix=".c2m-bundle-", suffix=".zip")
-    os.close(fd)
-    totals = _PackTotals()
-    job_entries: list[dict[str, Any]] = []
-
-    try:
-        with zipfile.ZipFile(tmp_name, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            for index, job in enumerate(jobs):
-                key = f"job-{index}"
-                out_dir, job_meta = _job_manifest_entry(job, key)
-                job_meta["files"] = _pack_job_files(archive, key, job, out_dir, totals)
-
-                versions = getattr(manager, "versions", None)
-                if versions is not None:
-                    job_meta["versions"] = _pack_versions(archive, key, versions, job.id)
-                if include_cache:
-                    job_meta["stage_cache"] = _pack_stage_cache(archive, key, manager, job, totals)
-                job_entries.append(job_meta)
-
-            manifest = {
-                "format": BUNDLE_FORMAT,
-                "version": BUNDLE_VERSION,
-                "exported_at": time.time(),
-                "course2md_version": __version__,
-                "course": _serialize_course(course, jobs),
-                "jobs": job_entries,
-            }
-            archive.writestr("bundle.json", (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
-
-        if Path(tmp_name).stat().st_size > MAX_BUNDLE_BYTES:
-            raise InvalidRequest(f"产物包大小超过上限（{MAX_BUNDLE_BYTES // (1024 * 1024)} MB）")
-        os.replace(tmp_name, target_path)
-    finally:
-        if Path(tmp_name).exists():
-            Path(tmp_name).unlink(missing_ok=True)
-
-    return {
-        "path": target_path,
-        "job_count": len(job_entries),
-        "file_count": totals.files,
-        "size": target_path.stat().st_size,
-    }
-
-
-def _check_archive_entry(info: zipfile.ZipInfo) -> None:
-    name = info.filename
-    if not name or name.startswith("/") or "\\" in name or ":" in name:
-        raise InvalidRequest(f"产物包包含非法路径：{name!r}")
-    parts = PurePosixPath(name).parts
-    if any(part in ("..", "") for part in parts):
-        raise InvalidRequest(f"产物包包含越界路径：{name!r}")
-    mode = (info.external_attr >> 16) & 0o170000
-    if mode == stat.S_IFLNK:
-        raise InvalidRequest(f"产物包不允许包含符号链接：{name!r}")
-
-
-def _read_zip_member(
-    archive: zipfile.ZipFile,
-    name: str,
-    budget: list[int],
-    *,
-    limit: int | None = None,
-) -> bytes:
-    """安全读取单个 zip 成员并实时扣减解压总字节预算，防止伪造头部的解压炸弹。"""
-    chunks: list[bytes] = []
-    size = 0
-    with archive.open(name, "r") as handle:
-        while True:
-            block = handle.read(256 * 1024)
-            if not block:
-                break
-            size += len(block)
-            budget[0] -= len(block)
-            if limit is not None and size > limit:
-                raise InvalidRequest(f"产物包成员过大：{name}")
-            if budget[0] < 0:
-                raise InvalidRequest("产物包解压总大小超过安全上限（1 GB）")
-            chunks.append(block)
-    return b"".join(chunks)
+from ...agents import AgentConfig
+from ...config import LlmConfig
+from ...errors import InvalidRequest
+from ...pipeline import JobResult
+from ...resolvers import public_source
+from ...stages.codec import options_from_dict
+from ...stages.options import JobOptions
+from ...util.job_refs import from_job_refs, resolve_relative
+from ...util.text import safe_name
+from ..job import ACTIVE_STATUSES, Job, collect_files
+from ..manager import JobManager
+from ..records import CourseRecord
+from ..stage_cache import restore_stage_cache
+from .format import (
+    BUNDLE_FORMAT,
+    BUNDLE_VERSION,
+    CONFLICT_MODES,
+    MAX_BUNDLE_BYTES,
+    MAX_BUNDLE_FILES,
+    MAX_MANIFEST_BYTES,
+    MAX_UNCOMPRESSED_BYTES,
+    _check_archive_entry,
+    _read_zip_member,
+    _sanitize_messages,
+)
 
 
 def _match_course(

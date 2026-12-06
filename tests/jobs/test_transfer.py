@@ -714,8 +714,8 @@ class _BodyLimitProxy:
 @pytest.fixture
 def push_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Hub A 里有一个带大体积配图的课次，导出为一个明显超过分块阈值的产物包；Hub B 是接收方。"""
-    monkeypatch.setattr("course2md.hub.transfer._BUNDLE_CHUNK_BYTES", CHUNK)
-    monkeypatch.setattr("course2md.hub.transfer.time.sleep", lambda _seconds: None)
+    monkeypatch.setattr("course2md.hub.transfer.client._BUNDLE_CHUNK_BYTES", CHUNK)
+    monkeypatch.setattr("course2md.hub.transfer.client.time.sleep", lambda _seconds: None)
     root_a, root_b = tmp_path / "hub-a", tmp_path / "hub-b"
     monkeypatch.setenv("COURSE2MD_OUT_DIR", str(root_b))
     mgr_a = JobManager(root_a / ".course2md" / "workspace.sqlite3", builtin_worker=False)
@@ -819,7 +819,7 @@ def test_a_peer_without_part_endpoints_gets_the_single_request_push(push_env) ->
 
 
 def test_a_small_bundle_is_still_pushed_in_one_request(push_env, monkeypatch) -> None:
-    monkeypatch.setattr("course2md.hub.transfer._BUNDLE_CHUNK_BYTES", 10 * push_env.size)
+    monkeypatch.setattr("course2md.hub.transfer.client._BUNDLE_CHUNK_BYTES", 10 * push_env.size)
     log: list[tuple[str, str]] = []
     result = _push(push_env, log, limit=None)
     assert [entry for entry in log if entry[0] != "GET"] == [("POST", "/api/v1/bundles/import")]
@@ -906,7 +906,7 @@ def _two_session_bundle(tmp_path: Path) -> Path:
 
 def test_sessions_imported_before_a_failure_keep_their_course(tmp_path: Path, monkeypatch) -> None:
     """第二个课次导入失败时，第一个已落地的课次要有课程记录，而不是指向不存在的 course_id。"""
-    from course2md.jobs import bundle as bundle_module
+    from course2md.jobs.bundle import importer as bundle_module
 
     bundle = _two_session_bundle(tmp_path)
     dst_root = tmp_path / "dst"
@@ -933,7 +933,7 @@ def test_sessions_imported_before_a_failure_keep_their_course(tmp_path: Path, mo
 
 def test_overwrite_skips_a_session_that_started_running_during_extraction(tmp_path: Path, monkeypatch) -> None:
     """解压期间目标课次被重新运行：不能把它的输出目录整个换掉。"""
-    from course2md.jobs import bundle as bundle_module
+    from course2md.jobs.bundle import importer as bundle_module
 
     src_root, dst_root = tmp_path / "src", tmp_path / "dst"
     src_mgr = JobManager(src_root / ".course2md" / "workspace.sqlite3", builtin_worker=False)
