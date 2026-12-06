@@ -35,6 +35,7 @@ def test_normalize_and_token_hint():
     assert token_hint("c2m_1234567890abcd") == "c2m_…abcd"
 
 
+@pytest.mark.integration
 def test_env_auto_connect_and_multi_hub_mesh(tmp_path, monkeypatch):
     """一个节点可同时连入两个外部 Hub：一个从 .env 自动连入，一个经接口手动添加。"""
     monkeypatch.setattr("course2md.agents.dsh.dsh_prefix", list)
@@ -154,7 +155,8 @@ def test_auth_failure_stops_retrying(tmp_path):
     try:
         link = mgr.add_link("https://hub.example.com", "c2m_badtoken123456")
         assert _wait_until(lambda: mgr.get_link(link["id"])["status"] == "auth_failed")
-        time.sleep(0.2)
+        # 线程结束才说明不会再重试
+        assert _wait_until(lambda: not mgr._sessions[link["id"]].is_active())
         assert calls["register"] == 1
         assert "令牌无效" in mgr.get_link(link["id"])["last_error"]
     finally:

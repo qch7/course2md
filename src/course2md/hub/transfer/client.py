@@ -1,32 +1,24 @@
-"""Hub 间课程产物互传：对端 Hub 配置管理、安全校验与 HTTP 传输客户端。"""
+"""访问对端 Hub 的 HTTP 客户端：目录查询、产物包下载与分块推送，拒绝跟随重定向。"""
 
 from __future__ import annotations
 
 import hashlib
-import ipaddress
 import os
-import socket
 import tempfile
-import threading
 import time
-import uuid
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, urlparse
+from urllib.parse import quote
 
 import requests
 
-from ..core.crypto import FieldCipher
-from ..errors import Course2mdError
-from ..jobs.bundle import CONFLICT_MODES, MAX_BUNDLE_BYTES
-from ..jobs.job import ACTIVE_STATUSES
-from ..resolvers.base import TLS_HINT, tls_verify
-from ..storage import file_digest
-from ..util.chunked_upload import ChunkedUploadStalled, ChunkedUploadUnsupported, upload_in_chunks
-from ..util.flags import env_flag
-from ..util.jsonfile import read_json_object, write_json_private
-from ..worker.link import normalize_hub_url, token_hint
+from ...jobs.bundle import CONFLICT_MODES, MAX_BUNDLE_BYTES
+from ...jobs.job import ACTIVE_STATUSES
+from ...resolvers.base import TLS_HINT, tls_verify
+from ...storage import file_digest
+from ...util.chunked_upload import ChunkedUploadStalled, ChunkedUploadUnsupported, upload_in_chunks
+from ...worker.link import normalize_hub_url
+from .errors import PeerHubError, TransferError
 
 _CONNECT_TIMEOUT = 10.0
 _CATALOG_TIMEOUT = 20.0
@@ -38,243 +30,6 @@ _BUNDLE_CHUNK_BYTES = 32 * 1024 * 1024
 _BUNDLE_PART_ATTEMPTS = 3
 _BUNDLE_PART_TIMEOUT = 300.0
 _BUNDLE_ASSEMBLE_TIMEOUT = 600.0  # 对端拼接并校验整个文件，几百 MB 需要数秒到数十秒
-
-
-class TransferError(Course2mdError):
-    """Hub 间传输失败（网络、鉴权、协议或安全边界错误）。"""
-
-    def __init__(self, message: str, *, status_code: int = 400) -> None:
-        super().__init__(message)
-        self.status_code = status_code
-
-
-def _origin_key(url: str) -> tuple[str, str, int]:
-    parsed = urlparse(url)
-    scheme = parsed.scheme.lower()
-    host = (parsed.hostname or "").lower()
-    port = parsed.port or (443 if scheme == "https" else 80)
-    return scheme, host, port
-
-
-def _check_ip(
-    address: ipaddress.IPv4Address | ipaddress.IPv6Address,
-    *,
-    allow_private: bool,
-) -> None:
-    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
-        address = address.ipv4_mapped
-    if address.is_link_local or address.is_unspecified or address.is_multicast:
-        raise TransferError(f"出于安全限制，不允许向该地址发起互传（{address}）", status_code=400)
-    if not allow_private and (address.is_loopback or address.is_private or address.is_reserved):
-        raise TransferError(
-            f"服务器形态下普通用户不能向内网或本机地址发起互传（{address}）；"
-            "如需允许，请联系管理员开启 COURSE2MD_ALLOW_PRIVATE_TRANSFER=1",
-            status_code=403,
-        )
-
-
-def _reject_self_target(hub_url: str, local_origins: set[str]) -> None:
-    """对端与当前 Hub 同源时直接拒绝，避免自己给自己发请求。"""
-    target_origin = _origin_key(hub_url)
-    for local in local_origins:
-        try:
-            if _origin_key(normalize_hub_url(local)) == target_origin:
-                raise TransferError("不能以当前 Hub 自身作为对端传输目标", status_code=400)
-        except ValueError:
-            continue
-
-
-def _check_resolved_host(host: str, port: int, *, allow_private: bool) -> None:
-    """域名解析出的每个地址都要过 _check_ip，防止域名指向内网地址绕过限制。"""
-    try:
-        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    except OSError as exc:
-        raise TransferError(f"无法解析对端 Hub 地址（{host}）：{exc}", status_code=400) from None
-    if not infos:
-        raise TransferError(f"无法解析对端 Hub 地址（{host}）", status_code=400) from None
-    for info in infos:
-        sockaddr = info[4]
-        if not sockaddr:
-            continue
-        try:
-            resolved = ipaddress.ip_address(str(sockaddr[0]).split("%", 1)[0])
-        except ValueError:
-            continue
-        _check_ip(resolved, allow_private=allow_private)
-
-
-def _check_server_mode_target(hub_url: str, *, is_admin: bool) -> None:
-    """服务器形态下的 SSRF 检查：字面 IP 直接校验，域名则校验其全部解析结果。"""
-    parsed = urlparse(hub_url)
-    host = (parsed.hostname or "").strip()
-    allow_private = is_admin or env_flag("COURSE2MD_ALLOW_PRIVATE_TRANSFER", False)
-    try:
-        literal_ip = ipaddress.ip_address(host)
-    except ValueError:
-        _check_resolved_host(
-            host, parsed.port or (443 if parsed.scheme == "https" else 80), allow_private=allow_private
-        )
-    else:
-        _check_ip(literal_ip, allow_private=allow_private)
-
-
-def validate_remote_hub_url(
-    raw_url: str,
-    *,
-    server_mode: bool = False,
-    is_admin: bool = True,
-    local_origins: set[str] | None = None,
-) -> str:
-    """规范化对端 Hub 地址，并按部署形态执行自环与 SSRF 检查。"""
-    try:
-        hub_url = normalize_hub_url(raw_url)
-    except ValueError as exc:
-        raise TransferError(str(exc), status_code=400) from None
-
-    if local_origins:
-        _reject_self_target(hub_url, local_origins)
-
-    if server_mode:
-        _check_server_mode_target(hub_url, is_admin=is_admin)
-
-    return hub_url
-
-
-@dataclass
-class TransferPeer:
-    """用户保存的对端 Hub 信息（令牌加密存储）。"""
-
-    id: str
-    owner: str
-    hub_url: str
-    token: str = ""
-    name: str = ""
-    created_at: float = field(default_factory=time.time)
-
-    def public(self) -> dict[str, Any]:
-        parsed = urlparse(self.hub_url)
-        default_name = parsed.netloc or self.hub_url
-        return {
-            "id": self.id,
-            "name": self.name or default_name,
-            "hub_url": self.hub_url,
-            "has_token": bool(self.token.strip()),
-            "token_hint": token_hint(self.token),
-            "created_at": self.created_at,
-        }
-
-
-class TransferPeerStore:
-    """持久化用户保存的对端 Hub 列表，按用户隔离并加密令牌。"""
-
-    def __init__(self, state_path: Path, cipher: FieldCipher | None = None) -> None:
-        self.state_path = state_path
-        self.cipher = cipher or FieldCipher.from_env()
-        self._lock = threading.RLock()
-        self._peers: dict[str, TransferPeer] = {}
-        self._load()
-
-    def _load(self) -> None:
-        raw = read_json_object(self.state_path)
-        if raw is None:
-            return
-        for entry in raw.get("peers") or []:
-            if not isinstance(entry, dict):
-                continue
-            raw_url = str(entry.get("hub_url") or "").strip()
-            if not raw_url:
-                continue
-            try:
-                hub_url = normalize_hub_url(raw_url)
-            except ValueError:
-                continue
-            raw_token = str(entry.get("token") or "")
-            try:
-                token = self.cipher.decrypt(raw_token) if raw_token else ""
-            except Exception:  # noqa: BLE001  密钥变更时保留条目但清空不可解密的令牌，避免阻断启动
-                token = ""
-            peer = TransferPeer(
-                id=str(entry.get("id") or f"peer-{uuid.uuid4().hex[:12]}"),
-                owner=str(entry.get("owner") or "local"),
-                hub_url=hub_url,
-                token=token,
-                name=str(entry.get("name") or ""),
-                created_at=float(entry.get("created_at") or time.time()),
-            )
-            self._peers[peer.id] = peer
-
-    def _save(self) -> None:
-        items = [
-            {
-                "id": peer.id,
-                "owner": peer.owner,
-                "hub_url": peer.hub_url,
-                "token": self.cipher.encrypt(peer.token) if peer.token else "",
-                "name": peer.name,
-                "created_at": peer.created_at,
-            }
-            for peer in self._peers.values()
-        ]
-        write_json_private(self.state_path, {"version": 1, "peers": items}, prefix=".hub-peers-")
-
-    def list_for(self, owner: str) -> list[dict[str, Any]]:
-        with self._lock:
-            peers = [peer for peer in self._peers.values() if peer.owner == owner]
-            peers.sort(key=lambda item: item.created_at)
-            return [peer.public() for peer in peers]
-
-    def get_for(self, owner: str, peer_id: str) -> TransferPeer | None:
-        with self._lock:
-            peer = self._peers.get(peer_id)
-            if peer is None or peer.owner != owner:
-                return None
-            return peer
-
-    def add(self, owner: str, hub_url: str, token: str = "", name: str = "") -> dict[str, Any]:
-        normalized = normalize_hub_url(hub_url)
-        clean_name = name.strip()[:100]
-        clean_token = token.strip()
-        with self._lock:
-            peer = TransferPeer(
-                id=f"peer-{uuid.uuid4().hex[:12]}",
-                owner=owner,
-                hub_url=normalized,
-                token=clean_token,
-                name=clean_name,
-            )
-            self._peers[peer.id] = peer
-            self._save()
-            return peer.public()
-
-    def update(
-        self,
-        owner: str,
-        peer_id: str,
-        *,
-        hub_url: str | None = None,
-        token: str | None = None,
-        name: str | None = None,
-    ) -> dict[str, Any]:
-        with self._lock:
-            peer = self._peers.get(peer_id)
-            if peer is None or peer.owner != owner:
-                raise KeyError(peer_id)
-            if hub_url is not None:
-                peer.hub_url = normalize_hub_url(hub_url)
-            if token is not None:
-                peer.token = token.strip()
-            if name is not None:
-                peer.name = name.strip()[:100]
-            self._save()
-            return peer.public()
-
-    def delete(self, owner: str, peer_id: str) -> None:
-        with self._lock:
-            peer = self._peers.get(peer_id)
-            if peer is None or peer.owner != owner:
-                raise KeyError(peer_id)
-            self._peers.pop(peer_id, None)
-            self._save()
 
 
 def _error_detail(response: requests.Response) -> str:
@@ -325,10 +80,10 @@ class RemoteHubClient:
     def _transport_error(self, exc: requests.RequestException) -> TransferError:
         """把网络层异常转成带中文说明的 TransferError，避免界面上直接露出 requests 的原始英文报错。"""
         if isinstance(exc, requests.exceptions.SSLError):
-            return TransferError(f"对端 Hub 的 {TLS_HINT}（{exc}）", status_code=502)
+            return PeerHubError(f"对端 Hub 的 {TLS_HINT}（{exc}）")
         if isinstance(exc, requests.exceptions.Timeout):
-            return TransferError(f"连接对端 Hub 超时（{self.hub_url}），请检查网络或服务状态", status_code=502)
-        return TransferError(f"无法连接对端 Hub（{self.hub_url}）：{exc}", status_code=502)
+            return PeerHubError(f"连接对端 Hub 超时（{self.hub_url}），请检查网络或服务状态")
+        return PeerHubError(f"无法连接对端 Hub（{self.hub_url}）：{exc}")
 
     def _send(
         self,
@@ -362,7 +117,7 @@ class RemoteHubClient:
             location = response.headers.get("location", "")
             response.close()
             hint = f"（重定向目标：{location}）" if location else ""
-            raise TransferError(f"对端 Hub 返回了重定向{hint}，请直接填写最终的 http(s) 地址", status_code=400)
+            raise TransferError(f"对端 Hub 返回了重定向{hint}，请直接填写最终的 http(s) 地址")
         return response
 
     def _request(
@@ -386,30 +141,26 @@ class RemoteHubClient:
         if response.status_code == 401:
             detail = _error_detail(response)
             response.close()
-            raise TransferError(
+            raise PeerHubError(
                 detail or "对端 Hub 鉴权失败，请填写有效的 API 令牌（在对端「账号」页生成）",
-                status_code=401,
             )
         if response.status_code == 403:
             detail = _error_detail(response)
             response.close()
-            raise TransferError(
+            raise PeerHubError(
                 f"对端 Hub 拒绝了请求：{detail or '请检查权限或对端 COURSE2MD_ALLOWED_HOSTS 配置'}",
-                status_code=403,
             )
         if response.status_code == 404:
             detail = _error_detail(response)
             response.close()
-            raise TransferError(
+            raise PeerHubError(
                 detail or "对端 Hub 未找到对应资源，或对端版本过旧尚未支持课程互传接口",
-                status_code=404,
             )
         if response.status_code >= 400:
             detail = _error_detail(response)
             response.close()
-            raise TransferError(
+            raise PeerHubError(
                 detail or f"对端 Hub 返回错误（HTTP {response.status_code}）",
-                status_code=400 if response.status_code < 500 else 502,
             )
         return response
 
@@ -419,7 +170,7 @@ class RemoteHubClient:
         try:
             auth_status = status_resp.json()
         except ValueError as exc:
-            raise TransferError("对端地址不是有效的 course2md Hub 接口", status_code=502) from exc
+            raise PeerHubError("对端地址不是有效的 course2md Hub 接口") from exc
         mode = str(auth_status.get("mode") or "local")
 
         courses_resp = self._request("GET", "/api/v1/courses", timeout=(_CONNECT_TIMEOUT, _CATALOG_TIMEOUT))
@@ -428,7 +179,7 @@ class RemoteHubClient:
             raw_courses = list((courses_resp.json() or {}).get("courses") or [])
             raw_jobs = list((jobs_resp.json() or {}).get("jobs") or [])
         except ValueError as exc:
-            raise TransferError("对端 Hub 返回的数据格式异常", status_code=502) from exc
+            raise PeerHubError("对端 Hub 返回的数据格式异常") from exc
 
         groups: dict[str, dict[str, Any]] = {}
         for item in raw_courses:
@@ -497,7 +248,7 @@ class RemoteHubClient:
         （``/bundles/{digest}/parts`` 返回 404），退回整文件一次性 POST。
         """
         if conflict not in CONFLICT_MODES:
-            raise TransferError(f"不支持的冲突策略：{conflict!r}", status_code=400)
+            raise TransferError(f"不支持的冲突策略：{conflict!r}")
         size = bundle_path.stat().st_size
         if size > _BUNDLE_CHUNK_BYTES:
             chunked = self._push_bundle_chunked(bundle_path, size, conflict)
@@ -532,7 +283,7 @@ class RemoteHubClient:
         except ChunkedUploadUnsupported:
             return None
         except ChunkedUploadStalled as exc:
-            raise TransferError(str(exc), status_code=502) from exc
+            raise PeerHubError(str(exc)) from exc
 
     def _bundle_received_parts(self, digest: str) -> dict[int, int] | None:
         """对端已收到的分块；对端没有分块接口（旧版本 Hub）时返回 None。"""
@@ -547,13 +298,13 @@ class RemoteHubClient:
         if response.status_code >= 400:
             detail = _error_detail(response)
             response.close()
-            raise TransferError(
-                f"查询对端已收到的分块失败：{detail}", status_code=400 if response.status_code < 500 else 502
+            raise PeerHubError(
+                f"查询对端已收到的分块失败：{detail}",
             )
         try:
             return {int(index): int(part_size) for index, part_size in response.json()["parts"].items()}
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
-            raise TransferError("对端 Hub 返回的分块列表格式异常", status_code=502) from exc
+            raise PeerHubError("对端 Hub 返回的分块列表格式异常") from exc
 
     def _put_bundle_part(self, digest: str, index: int, data: bytes) -> None:
         """上传一个分块，网络中断时退避重试；其它错误（鉴权、校验失败）直接抛出。"""
@@ -573,9 +324,8 @@ class RemoteHubClient:
                 return
             detail = _error_detail(response)
             response.close()
-            raise TransferError(
+            raise PeerHubError(
                 f"上传分块失败（HTTP {response.status_code}）：{detail}",
-                status_code=400 if response.status_code < 500 else 502,
             )
 
     def _assemble_bundle(self, digest: str, count: int, conflict: str) -> dict[str, Any] | None:
@@ -595,9 +345,8 @@ class RemoteHubClient:
         if response.status_code >= 400:
             detail = _error_detail(response)
             response.close()
-            raise TransferError(
+            raise PeerHubError(
                 f"拼接产物包失败（HTTP {response.status_code}）：{detail}",
-                status_code=400 if response.status_code < 500 else 502,
             )
         return _parse_bundle_payload(response)
 
@@ -614,7 +363,6 @@ class RemoteHubClient:
                 if content_length.isdecimal() and int(content_length) > MAX_BUNDLE_BYTES:
                     raise TransferError(
                         f"对端产物包超过大小上限（{MAX_BUNDLE_BYTES // (1024 * 1024)} MB）",
-                        status_code=400,
                     )
                 fd_open = False
                 with os.fdopen(fd, "wb") as output:
@@ -625,11 +373,10 @@ class RemoteHubClient:
                         if total > MAX_BUNDLE_BYTES:
                             raise TransferError(
                                 f"对端产物包超过大小上限（{MAX_BUNDLE_BYTES // (1024 * 1024)} MB）",
-                                status_code=400,
                             )
                         output.write(chunk)
             if total == 0:
-                raise TransferError("对端 Hub 返回了空的产物包", status_code=502)
+                raise PeerHubError("对端 Hub 返回了空的产物包")
             os.replace(tmp_name, target_path)
             return target_path
         except BaseException:
@@ -668,16 +415,7 @@ def _parse_bundle_payload(response: requests.Response) -> dict[str, Any]:
     try:
         payload = response.json()
     except ValueError as exc:
-        raise TransferError("对端 Hub 返回的导入结果不是有效的 JSON", status_code=502) from exc
+        raise PeerHubError("对端 Hub 返回的导入结果不是有效的 JSON") from exc
     if not isinstance(payload, dict):
-        raise TransferError("对端 Hub 返回的导入结果格式异常", status_code=502)
+        raise PeerHubError("对端 Hub 返回的导入结果格式异常")
     return payload
-
-
-__all__ = [
-    "RemoteHubClient",
-    "TransferError",
-    "TransferPeer",
-    "TransferPeerStore",
-    "validate_remote_hub_url",
-]

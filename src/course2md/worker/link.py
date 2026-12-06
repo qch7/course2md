@@ -247,9 +247,7 @@ class _HubLinkSession:
             thread = self._thread
         if worker is not None:
             # 先触发当前任务取消，避免 join 等待漫长阶段完成
-            worker._stop.set()
-            if worker._current_cancel is not None:
-                worker._current_cancel.set()
+            worker.interrupt()
         if thread is not None and thread.is_alive() and thread is not threading.current_thread():
             thread.join(timeout=timeout)
         with self._lock:
@@ -820,9 +818,7 @@ class HubLinkManager:
                 session._stop.set()
                 worker = session._worker
             if worker is not None:
-                worker._stop.set()
-                if worker._current_cancel is not None:
-                    worker._current_cancel.set()
+                worker.interrupt()
         deadline = time.monotonic() + timeout
         for session in sessions:
             remaining = max(0.2, deadline - time.monotonic())

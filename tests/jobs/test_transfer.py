@@ -22,10 +22,17 @@ from course2md.cli import main as cli_main
 from course2md.config import AsrConfig, LlmConfig
 from course2md.core.accounts import Accounts
 from course2md.core.crypto import FieldCipher
+from course2md.errors import InvalidRequest
 from course2md.export import anki_text
 from course2md.hub import service
 from course2md.hub.app import create_app
-from course2md.hub.transfer import RemoteHubClient, TransferError, TransferPeerStore, validate_remote_hub_url
+from course2md.hub.transfer import (
+    PeerHubError,
+    RemoteHubClient,
+    TransferError,
+    TransferPeerStore,
+    validate_remote_hub_url,
+)
 from course2md.jobs.bundle import BUNDLE_FORMAT, BUNDLE_VERSION, export_bundle, import_bundle
 from course2md.jobs.job import Job, collect_files
 from course2md.jobs.manager import JobManager
@@ -518,7 +525,8 @@ def test_hub_to_hub_live_push_pull_and_cli(tmp_path: Path, monkeypatch: pytest.M
 
             # 2. 鉴权失败返回清晰中文错误
             bad_auth = client_a.post("/api/v1/transfer/remote", json={"hub_url": hub_b.url, "token": "wrong-token"})
-            assert bad_auth.status_code == 401
+            # 对端鉴权失败不能回 401：网页把 401 当作本 Hub 登录失效，会把用户登出
+            assert bad_auth.status_code == 502
             assert "令牌" in bad_auth.json()["error"] or "登录" in bad_auth.json()["error"]
 
             # 3. Hub A 推送课程到 Hub B
@@ -707,8 +715,8 @@ class _BodyLimitProxy:
 @pytest.fixture
 def push_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Hub A 里有一个带大体积配图的课次，导出为一个明显超过分块阈值的产物包；Hub B 是接收方。"""
-    monkeypatch.setattr("course2md.hub.transfer._BUNDLE_CHUNK_BYTES", CHUNK)
-    monkeypatch.setattr("course2md.hub.transfer.time.sleep", lambda _seconds: None)
+    monkeypatch.setattr("course2md.hub.transfer.client._BUNDLE_CHUNK_BYTES", CHUNK)
+    monkeypatch.setattr("course2md.hub.transfer.client.time.sleep", lambda _seconds: None)
     root_a, root_b = tmp_path / "hub-a", tmp_path / "hub-b"
     monkeypatch.setenv("COURSE2MD_OUT_DIR", str(root_b))
     mgr_a = JobManager(root_a / ".course2md" / "workspace.sqlite3", builtin_worker=False)
@@ -812,7 +820,7 @@ def test_a_peer_without_part_endpoints_gets_the_single_request_push(push_env) ->
 
 
 def test_a_small_bundle_is_still_pushed_in_one_request(push_env, monkeypatch) -> None:
-    monkeypatch.setattr("course2md.hub.transfer._BUNDLE_CHUNK_BYTES", 10 * push_env.size)
+    monkeypatch.setattr("course2md.hub.transfer.client._BUNDLE_CHUNK_BYTES", 10 * push_env.size)
     log: list[tuple[str, str]] = []
     result = _push(push_env, log, limit=None)
     assert [entry for entry in log if entry[0] != "GET"] == [("POST", "/api/v1/bundles/import")]
@@ -850,7 +858,7 @@ def test_a_network_failure_while_uploading_a_part_is_reported_in_chinese(push_en
     monkeypatch.setattr(requests.Session, "request", broken)
     with pytest.raises(TransferError, match="无法连接对端 Hub") as excinfo:
         _push(push_env, [])
-    assert excinfo.value.status_code == 502
+    assert isinstance(excinfo.value, PeerHubError)
 
 
 @pytest.mark.parametrize("step", ["parts", "put", "assemble"])
@@ -899,7 +907,7 @@ def _two_session_bundle(tmp_path: Path) -> Path:
 
 def test_sessions_imported_before_a_failure_keep_their_course(tmp_path: Path, monkeypatch) -> None:
     """第二个课次导入失败时，第一个已落地的课次要有课程记录，而不是指向不存在的 course_id。"""
-    from course2md.jobs import bundle as bundle_module
+    from course2md.jobs.bundle import importer as bundle_module
 
     bundle = _two_session_bundle(tmp_path)
     dst_root = tmp_path / "dst"
@@ -926,7 +934,7 @@ def test_sessions_imported_before_a_failure_keep_their_course(tmp_path: Path, mo
 
 def test_overwrite_skips_a_session_that_started_running_during_extraction(tmp_path: Path, monkeypatch) -> None:
     """解压期间目标课次被重新运行：不能把它的输出目录整个换掉。"""
-    from course2md.jobs import bundle as bundle_module
+    from course2md.jobs.bundle import importer as bundle_module
 
     src_root, dst_root = tmp_path / "src", tmp_path / "dst"
     src_mgr = JobManager(src_root / ".course2md" / "workspace.sqlite3", builtin_worker=False)
@@ -956,3 +964,80 @@ def test_overwrite_skips_a_session_that_started_running_during_extraction(tmp_pa
     finally:
         src_mgr.close()
         mgr.close()
+
+
+def _rerun(job: Job, manager: JobManager) -> None:
+    """模拟打包期间用户点了重新运行：同一个任务对象换了一轮运行。"""
+    job.status, job.run_id = "queued", "new-run"
+
+
+def _replace(job: Job, manager: JobManager) -> None:
+    """模拟打包期间用户为同一课次新建了任务：旧任务对象被换下，新任务写同一个目录。"""
+    with manager.locked():
+        manager.jobs.pop(job.id, None)
+
+
+@pytest.mark.parametrize("change", [_rerun, _replace])
+def test_export_fails_when_the_session_starts_processing_while_packing(tmp_path: Path, monkeypatch, change) -> None:
+    """打包要一段时间：期间课次开始了新的处理，打出的包可能新旧混杂，不能当作完整的产物交出去。"""
+    from course2md.jobs.bundle import export as export_module
+
+    root = tmp_path / "src"
+    manager = JobManager(root / ".course2md" / "workspace.sqlite3", builtin_worker=False, background=False)
+    try:
+        course, job = _seed_completed_job(manager, root)
+        real = export_module._pack_job_files
+
+        def start_processing(*args, **kwargs):
+            records = real(*args, **kwargs)
+            change(job, manager)
+            return records
+
+        monkeypatch.setattr(export_module, "_pack_job_files", start_processing)
+        target = tmp_path / "out" / "one.c2m.zip"
+        with pytest.raises(InvalidRequest, match="打包期间"):
+            export_bundle(manager, [job], target, course=course)
+        assert not target.exists()
+        assert not list(target.parent.glob(".c2m-bundle-*"))
+    finally:
+        manager.close()
+
+
+def _rewrite_manifest(bundle: Path, edit) -> None:
+    with zipfile.ZipFile(bundle) as source:
+        members = {info.filename: source.read(info) for info in source.infolist()}
+    manifest = json.loads(members["bundle.json"].decode("utf-8"))
+    edit(manifest)
+    members["bundle.json"] = json.dumps(manifest, ensure_ascii=False).encode("utf-8")
+    with zipfile.ZipFile(bundle, "w") as target:
+        for name, data in members.items():
+            target.writestr(name, data)
+
+
+def test_malformed_course_fields_in_a_bundle_are_dropped_not_stored(tmp_path: Path) -> None:
+    """清单来自对端或用户上传，字段类型不对时按缺失处理，不能原样写进课程记录。"""
+    src_root, dst_root = tmp_path / "src", tmp_path / "dst"
+    src = JobManager(src_root / ".course2md" / "workspace.sqlite3", builtin_worker=False, background=False)
+    dst = JobManager(dst_root / ".course2md" / "workspace.sqlite3", builtin_worker=False, background=False)
+    try:
+        course, job = _seed_completed_job(src, src_root)
+        bundle = tmp_path / "one.c2m.zip"
+        export_bundle(src, [job], bundle, course=course)
+
+        def corrupt(manifest: dict[str, Any]) -> None:
+            manifest["course"]["sessions"] = [
+                {"id": "s1", "title": "第 1 讲", "views": "3", "week": True, "meta": ["不是对象"]}
+            ]
+            manifest["course"]["view_options"] = [{"id": "全景"}, {"id": 2, "label": "板书"}, "坏数据"]
+            manifest["jobs"][0]["week"] = "第三周"
+
+        _rewrite_manifest(bundle, corrupt)
+        result = import_bundle(dst, bundle, owner="local", root=dst_root)
+        record = dst.courses[result["course"]["id"]]
+        session = next(item for item in record["sessions"] if item["id"] == "s1")
+        assert (session["views"], session["week"], session["meta"]) == (None, None, {})
+        assert record["view_options"] == [{"id": 2, "label": "板书", "default": False}]
+        assert dst.jobs[result["imported"][0]["id"]].week is None
+    finally:
+        src.close()
+        dst.close()

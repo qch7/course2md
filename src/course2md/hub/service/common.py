@@ -9,6 +9,7 @@ from ...config import (
     default_out_dir,
 )
 from ...core.accounts import LOCAL_USER, User
+from ...errors import InvalidRequest
 from ...jobs.job import Job
 from ...jobs.manager import JobManager
 from ...jobs.records import CourseRecord
@@ -20,7 +21,7 @@ def parse_until(value: object, default: str = PIPELINE_STAGES[-1]) -> str:
     """请求里的「运行到哪个阶段为止」；留空表示跑完整条流水线。"""
     until = value or default
     if until not in PIPELINE_STAGES:
-        raise ValueError(f"until 可选 {', '.join(PIPELINE_STAGES)}")
+        raise InvalidRequest(f"until 可选 {', '.join(PIPELINE_STAGES)}")
     return str(until)
 
 
@@ -39,10 +40,7 @@ def output_root(manager: JobManager, user: User, requested: str | None) -> Path:
 
 def has_local_node(manager: JobManager) -> bool:
     """是否存在与 Hub 同机且可读取本机文件的在线节点（本地应用或 server --with-node）。"""
-    queue = getattr(manager, "queue", None)
-    if queue is not None:
-        return queue.capable_worker_online(["resolver:local", "hub"])
-    return getattr(manager, "builtin_worker", None) is not None
+    return manager.queue.capable_worker_online(["resolver:local", "hub"])
 
 
 def get_job(manager: JobManager, job_id: str, user: User = LOCAL_USER, include_deleted: bool = False) -> Job:
@@ -71,9 +69,8 @@ def job_file(job: Job, rel: str) -> Path:
 
 def request_cancel(manager: JobManager, job: Job) -> None:
     job.cancel.set()
-    if getattr(manager, "queue", None):
-        for task in manager.queue.tasks_for_job(job.id):
-            manager.queue.cancel(task["id"])
+    for task in manager.queue.tasks_for_job(job.id):
+        manager.queue.cancel(task["id"])
 
 
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp", ".gif")

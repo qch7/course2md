@@ -12,6 +12,7 @@ from collections.abc import Callable
 from typing import Any
 
 from ...core.accounts import LOCAL_USER, User
+from ...errors import InvalidRequest
 from ...jobs.job import ACTIVE_STATUSES, ConfirmationRequired
 from ...jobs.manager import JobManager
 from ..access import Forbidden, server_mode
@@ -24,12 +25,12 @@ def active_work(manager: JobManager) -> dict[str, int]:
     """重启会打断的工作：运行中的课次、正在执行阶段的本机节点与对外连接。"""
     with manager.locked():
         jobs = sum(1 for job in manager.jobs.values() if job.status in ACTIVE_STATUSES and job.deleted_at is None)
-    nodes = getattr(manager, "local_nodes", None)
-    links = getattr(manager, "hub_links", None)
+    nodes = manager.local_nodes
+    links = manager.hub_links
     return {
         "jobs": jobs,
         "nodes": sum(1 for item in nodes.list_nodes() if item["busy"]) if nodes is not None else 0,
-        "links": sum(1 for item in links.list_links() if item["current_task"]) if links is not None else 0,
+        "links": sum(1 for item in links.list_links() if item["current_task"]),
     }
 
 
@@ -41,7 +42,7 @@ def restart_app(
     if not user.is_admin:
         raise Forbidden("只有管理员可以重启")
     if restart is None:
-        raise ValueError("当前运行方式不支持从网页重启，请手动重启")
+        raise InvalidRequest("当前运行方式不支持从网页重启，请手动重启")
     busy = active_work(manager)
     if any(busy.values()) and not force:
         raise ConfirmationRequired(

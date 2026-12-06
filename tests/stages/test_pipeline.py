@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -182,7 +183,6 @@ def test_proofread_metadata_counts_changes_for_each_view(media_pipeline, monkeyp
 
 @pytest.mark.parametrize("outcome", ["done", "failed", "cancelled"])
 def test_download_cleanup_waits_for_successful_outputs(media_pipeline, monkeypatch, outcome):
-    import threading
 
     from course2md.refine import lesson
     from course2md.refine.llm import LlmError
@@ -278,3 +278,12 @@ def test_pipeline_stops_after_the_requested_stage(media_pipeline, monkeypatch, u
         assert video.read_bytes() == b"download" and result.deleted_media == []
         assert (result.detailed_notes is not None) is (until == "organize")
         assert bool(result.transcripts) is (until == "output")
+
+
+def test_unknown_format_fails_before_any_work(tmp_path, monkeypatch):
+    from course2md import pipeline
+    from course2md.stages import download as download_stage
+
+    monkeypatch.setattr(download_stage, "get_resolver", lambda source: pytest.fail("不应开始解析"))
+    with pytest.raises(ValueError, match="docx"):
+        pipeline.run_job(JobOptions(source="x.mp4", out_dir=tmp_path, formats=("srt", "docx")))

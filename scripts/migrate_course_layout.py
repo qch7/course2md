@@ -40,9 +40,8 @@ from course2md.jobs.sessions import existing_result
 from course2md.jobs.workspace_store import WorkspaceStore
 from course2md.pipeline import JobResult
 from course2md.refine.lesson import write_note_bundle
-from course2md.stages.artifacts import Notes
+from course2md.stages.artifacts import Notes, files_available
 from course2md.stages.codec import decode
-from course2md.stages.executor import cached_files_exist
 from course2md.stages.organize import OrganizeStage
 from course2md.stages.output import TRANSCRIPT_DIR, TRANSCRIPT_FORMATS, OutputStage
 from course2md.storage import LocalFileStore, canonical_json
@@ -482,7 +481,7 @@ def verify(ctx: Context, layout: Layout, job_id: str) -> tuple[list[str], list[s
         done = [
             t for t in ctx.queue.tasks_for_job(job_id) if t["stage"] == stage and t["status"] == "done" and t["result"]
         ]
-        if done and not cached_files_exist(decode(ctx.queue.output(done[-1]))):
+        if done and not files_available(decode(ctx.queue.output(done[-1]))):
             warnings.append(f"{stage} 阶段的缓存指向的文件不存在，下次重跑会重新执行该阶段")
     return problems, warnings
 
@@ -495,7 +494,7 @@ def _verify_notes(layout: Layout) -> list[str]:
         if layout.legacy(suffix).exists()
     ]
     # 与阶段缓存判断可复用的同一套检查：两版笔记都在，且笔记里的每个本地图片链接都指向存在的文件
-    if not cached_files_exist(Notes(new.detailed, new.brief, None)):
+    if not files_available(Notes(new.detailed, new.brief, None)):
         problems.append("新笔记缺失，或其中的配图链接指向不存在的文件")
     found = existing_result(layout.out_dir)
     if found is None or new.detailed.name not in [Path(item).name for item in found["notes"]]:

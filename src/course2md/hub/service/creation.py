@@ -21,6 +21,7 @@ from ...config import (
     default_term_start,
 )
 from ...core.accounts import LOCAL_USER, User
+from ...errors import InvalidRequest
 from ...jobs.job import ACTIVE_STATUSES, ConfirmationRequired, Job
 from ...jobs.manager import FORMATS, JobManager
 from ...jobs.sessions import describe_sessions, existing_result, resolver_fields, session_folder
@@ -128,7 +129,7 @@ def _build_targets(
             target["folder"] = root / f"{safe_name(target['title'])}-{target['id']}"
     folders = [target["folder"] for target in targets]
     if len(set(folders)) != len(folders):
-        raise ValueError("选中的课次指向同一个输出目录，请只保留一个")
+        raise InvalidRequest("选中的课次指向同一个输出目录，请只保留一个")
     return targets
 
 
@@ -177,11 +178,11 @@ def create_targets(manager: JobManager, body: dict, source: str, root: Path, use
 def _parse_formats(body: dict) -> tuple[str, ...]:
     formats = body.get("formats") or default_formats()
     if not isinstance(formats, (list, tuple)):
-        raise ValueError("输出格式必须是列表")
+        raise InvalidRequest("输出格式必须是列表")
     formats = tuple(dict.fromkeys(str(item).strip() for item in formats))
     unknown = [item for item in formats if item not in FORMATS]
     if unknown:
-        raise ValueError(f"不支持的输出格式：{', '.join(unknown)}，可选 {', '.join(FORMATS)}")
+        raise InvalidRequest(f"不支持的输出格式：{', '.join(unknown)}，可选 {', '.join(FORMATS)}")
     return formats
 
 
@@ -189,9 +190,9 @@ def _parse_frame_interval(body: dict) -> float:
     try:
         frame_interval = float(body.get("frame_interval", default_frame_interval()))
     except (TypeError, ValueError):
-        raise ValueError("画面采样间隔必须是数字") from None
+        raise InvalidRequest("画面采样间隔必须是数字") from None
     if not 0 < frame_interval < float("inf"):
-        raise ValueError("画面采样间隔必须为大于 0 的有限秒数")
+        raise InvalidRequest("画面采样间隔必须为大于 0 的有限秒数")
     return frame_interval
 
 
@@ -199,14 +200,14 @@ def _parse_llm_base(body: dict, llm_env: LlmConfig) -> str:
     llm_base = str(body.get("llm_base") or llm_env.base_url).strip()
     address = urlparse(llm_base)
     if address.scheme not in ("http", "https") or not address.netloc:
-        raise ValueError("大模型接口地址必须是 http(s) 链接")
+        raise InvalidRequest("大模型接口地址必须是 http(s) 链接")
     return llm_base
 
 
 def _build_asr(body: dict, asr_env: AsrConfig) -> AsrConfig:
     device = body.get("device") or asr_env.device
     if device not in ("cuda", "cpu"):
-        raise ValueError("转写设备只能是 cuda 或 cpu")
+        raise InvalidRequest("转写设备只能是 cuda 或 cpu")
     return replace(
         asr_env,
         model=body.get("model") or asr_env.model,
@@ -221,16 +222,16 @@ def _resolve_agent(manager: JobManager, body: dict, restricted: bool) -> Any:
 
     provider, model = body.get("agent_provider"), body.get("agent_model")
     if not all(value is None or isinstance(value, str) for value in (provider, model)):
-        raise ValueError("Agent 提供商与模型必须是文字")
+        raise InvalidRequest("Agent 提供商与模型必须是文字")
     try:
         agent = default_agent(body.get("agent"), provider=provider, model=model)
     except AgentError as exc:
-        raise ValueError(str(exc)) from None
+        raise InvalidRequest(str(exc)) from None
     if restricted and agent.command:
         raise Forbidden("服务器上不能运行自定义整理命令，请选择 dsh、codex 或内置整理")
     if agent.preset and not agent.resolved_command() and not server_mode(manager):
         # 服务器上 Agent 通常装在计算节点而不是 Hub，交给有 agent:<名称> 能力的节点执行
-        raise ValueError(f"找不到 {agent.preset}，请安装对应 CLI 或检查启动路径配置")
+        raise InvalidRequest(f"找不到 {agent.preset}，请安装对应 CLI 或检查启动路径配置")
     return agent
 
 
@@ -238,7 +239,7 @@ def _parse_views(body: dict) -> list[int] | None:
     views = body.get("views") or None
     if views:
         if not isinstance(views, list) or not all(str(v).isdecimal() and int(v) > 0 for v in views):
-            raise ValueError("机位编号必须是正整数列表")
+            raise InvalidRequest("机位编号必须是正整数列表")
         views = [int(v) for v in views]
     return views
 
@@ -247,7 +248,7 @@ def _ensure_not_running(manager: JobManager, targets: list[dict[str, Any]]) -> N
     for target in targets:
         for current in manager.jobs.values():
             if current.out_dir == target["folder"] and current.status in ACTIVE_STATUSES:
-                raise ValueError(f"「{current.title}」正在整理中，请等待当前任务完成")
+                raise InvalidRequest(f"「{current.title}」正在整理中，请等待当前任务完成")
 
 
 def _require_overwrite_confirmation(body: dict, targets: list[dict[str, Any]]) -> None:
@@ -371,7 +372,7 @@ def _prepare(manager: JobManager, body: dict, user: User) -> _Prepared:
     ensure_ready()
     source = (body.get("source") or "").strip()
     if not source:
-        raise ValueError("请先填写链接或路径")
+        raise InvalidRequest("请先填写链接或路径")
     asr_env, llm_env = AsrConfig.from_env(), LlmConfig.from_env()
     root = output_root(manager, user, body.get("out_dir"))
     restricted = server_mode(manager) and not user.is_admin

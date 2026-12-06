@@ -37,8 +37,8 @@ class _Incomplete(Exception):
 
 def collect_stage_cache(manager: JobManager, job: Job) -> list[tuple[dict[str, Any], Any]]:
     """每个阶段最近一次成功的输出（路径已便携化、来源已脱敏）及其元信息，按流水线顺序。"""
-    queue = getattr(manager, "queue", None)
-    if queue is None or job.options is None:
+    queue = manager.queue
+    if job.options is None:
         return []
     out_dir = job.out_dir.resolve()
     latest: dict[str, dict[str, Any]] = {}
@@ -50,9 +50,10 @@ def collect_stage_cache(manager: JobManager, job: Job) -> list[tuple[dict[str, A
             latest[task["stage"]] = task
     items: list[tuple[dict[str, Any], Any]] = []
     for stage in PIPELINE_STAGES:
-        task = latest.get(stage)
-        if task is None:
+        found = latest.get(stage)
+        if found is None:
             continue
+        task = found
         try:
             output = queue.output(task)
         except (OSError, ValueError, KeyError):
@@ -174,9 +175,9 @@ def restore_stage_cache(
     条目来自不可信的产物包：解码失败或引用了任务目录以外路径的阶段整体丢弃，只丢弃该阶段及其后的缓存，
     课次本身照常导入。replace 为 True 时先清掉该任务编号下原有的阶段记录，避免旧记录因时间更晚而被优先复用。
     """
-    queue = getattr(manager, "queue", None)
+    queue = manager.queue
     options = job.options
-    if queue is None or options is None or not entries:
+    if options is None or not entries:
         return [], []
     root = job.out_dir.resolve()
     warnings: list[str] = []

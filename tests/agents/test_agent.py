@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 import sys
+import threading
 from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -12,7 +14,7 @@ from unittest.mock import Mock
 import pytest
 
 from course2md import agents as agent
-from course2md.agents import codex, dsh
+from course2md.agents import AgentConfig, AgentError, codex, dsh, split_command
 
 
 @pytest.mark.parametrize("hive", ["user", "machine"])
@@ -253,7 +255,6 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
 
 
 def test_quiet_agent_cancels_without_waiting_for_more_stdout(tmp_path, monkeypatch):
-    import threading
 
     script = tmp_path / "quiet.py"
     script.write_text(
@@ -309,7 +310,6 @@ for item in [{'type':'session','sessionId':'session-one'},
 
 
 def test_agent_cancels_when_child_does_not_read_stdin(tmp_path, monkeypatch):
-    import threading
 
     script = tmp_path / "blocked_input.py"
     script.write_text(
@@ -332,3 +332,79 @@ time.sleep(120)
             input_text="x" * 2000000,
             on_output=lambda event: cancel.set(),
         )
+
+
+def test_agent_config_resolution(monkeypatch):
+    from course2md import agents as agent
+
+    monkeypatch.setattr("course2md.agents.dsh.dsh_prefix", lambda: ["C:/fake/dsh.exe", "--expose-internals", "cli.js"])
+    cmd = agent.AgentConfig(preset="dsh").resolved_command()
+    assert cmd[:1] == ["C:/fake/dsh.exe"] and cmd[-2] == "headless"
+
+    monkeypatch.setattr("course2md.agents.dsh.dsh_prefix", lambda: None)
+    assert agent.AgentConfig(preset="dsh").resolved_command() == []
+    assert agent.AgentConfig(command=["my-agent", "run"]).resolved_command() == ["my-agent", "run"]
+
+
+@pytest.mark.parametrize("structured", [True, False])
+def test_dsh_runs_with_restricted_permissions(tmp_path, monkeypatch, structured):
+    expected = ["--json", "--permission-mode", "read-only", "--approval-policy", "never"]
+    monkeypatch.setattr("course2md.agents.dsh.dsh_prefix", lambda: ["dsh"])
+    captured = {}
+
+    def popen(cmd, **kwargs):
+        captured["cmd"] = cmd
+        raise OSError("not started")
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    with pytest.raises(AgentError):
+        agent.execute_agent(
+            tmp_path,
+            AgentConfig(preset="dsh"),
+            lambda *_: None,
+            instruction="Return the reply.",
+            on_output=(lambda event: None) if structured else None,
+        )
+    command = captured["cmd"]
+    assert all(item in command for item in expected)
+    assert "danger-full-access" not in command
+    assert command[-1] == "-" and command[1] == "headless"  # 指令与材料经标准输入传入
+
+
+def test_split_command_keeps_quoted_windows_paths():
+    assert split_command('"C:\\Program Files\\dsh\\dsh.exe" headless') == [
+        "C:\\Program Files\\dsh\\dsh.exe",
+        "headless",
+    ]
+    assert split_command("node C:\\tools\\cli.js --flag") == ["node", "C:\\tools\\cli.js", "--flag"]
+
+
+def test_dsh_home_overrides_install_roots(monkeypatch):
+    monkeypatch.setenv("COURSE2MD_DSH_HOME", "E:\\apps\\dsh")
+    assert dsh._dsh_roots()[0] == "E:\\apps\\dsh"
+
+
+def test_dsh_acl_failure_is_reported_once(tmp_path):
+    import sys
+
+    from course2md.util.winacl import ACL_FAILURE_MARKER, ACL_HINT
+
+    line = json.dumps(
+        {"type": "tool_result", "status": "error", "result": f"Error: sandbox-local: {ACL_FAILURE_MARKER}"}
+    )
+    script = (
+        "import pathlib\n"
+        f"print({line!r}, flush=True)\nprint({line!r}, flush=True)\n"
+        "pathlib.Path('response.md').write_text('ok', encoding='utf-8')\n"
+    )
+    events, messages = [], []
+    text = agent.execute_agent(
+        tmp_path,
+        AgentConfig(command=[sys.executable, "-c", script], timeout=60),
+        lambda fraction, message: messages.append(message),
+        instruction="Return the reply.",
+        on_output=events.append,
+    )
+    assert text == "ok"
+    assert [event["text"] for event in events if event["kind"] == "error"] == [ACL_HINT]
+    assert ACL_HINT in (tmp_path / "agent.log").read_text(encoding="utf-8")

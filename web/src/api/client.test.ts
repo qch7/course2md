@@ -39,3 +39,46 @@ it("declares JSON on body-less writes so the origin guard accepts them", async (
   });
   expect(seen[0].headers.get("content-type")).toBe("application/json");
 });
+
+it("turns a proxy's HTML 413 page into a readable ApiError", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(
+      async () => new Response("<html><body>413 Request Entity Too Large</body></html>", { status: 413 }),
+    ),
+  );
+  vi.resetModules();
+  const { importBundle, ApiError } = await import("./client");
+  const error = await importBundle(new File(["zip"], "a.c2m.zip")).catch((caught: unknown) => caught);
+  expect(error).toBeInstanceOf(ApiError);
+  expect((error as InstanceType<typeof ApiError>).status).toBe(413);
+  expect((error as Error).message).toContain("上传大小");
+});
+
+it("reports the server's own error message and a non-JSON success as ApiError", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: "插件包格式无效" }), { status: 400 }))
+      .mockResolvedValueOnce(new Response("<html>gateway</html>", { status: 200 })),
+  );
+  vi.resetModules();
+  const { importPlugin } = await import("./client");
+  await expect(importPlugin(new File(["x"], "p.zip"))).rejects.toThrow("插件包格式无效");
+  await expect(importPlugin(new File(["x"], "p.zip"))).rejects.toThrow("反向代理");
+});
+
+it("signals an expired login from uploads like other requests", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response(JSON.stringify({ error: "请先登录" }), { status: 401 })),
+  );
+  vi.resetModules();
+  const { importBundle } = await import("./client");
+  const seen = vi.fn();
+  window.addEventListener("course2md:unauthorized", seen);
+  await expect(importBundle(new File(["zip"], "a.c2m.zip"))).rejects.toThrow("请先登录");
+  window.removeEventListener("course2md:unauthorized", seen);
+  expect(seen).toHaveBeenCalledOnce();
+});

@@ -17,6 +17,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 from ..core.accounts import LOCAL_USER, User
+from ..errors import InvalidRequest
 from ..resolvers import available, load_errors
 from ..resolvers.registry import ENTRY_POINT_GROUP
 from ..util.proc import NO_WINDOW
@@ -88,20 +89,20 @@ def check_access(manager, user: User) -> None:
 
 def ensure_ready() -> None:
     if _operation_lock.locked():
-        raise ValueError("正在修改插件，请完成后再操作")
+        raise InvalidRequest("正在修改插件，请完成后再操作")
     if _restart_required:
-        raise ValueError("插件已变更，请重启 course2md 后再处理课程")
+        raise InvalidRequest("插件已变更，请重启 course2md 后再处理课程")
 
 
 @contextmanager
 def _mutation(manager, user: User) -> Iterator[None]:
     check_access(manager, user)
     if not _operation_lock.acquire(blocking=False):
-        raise ValueError("已有插件操作正在进行，请稍后再试")
+        raise InvalidRequest("已有插件操作正在进行，请稍后再试")
     try:
         with manager.locked():
             if any(job.status in ("queued", "running") or job.pending_messages for job in manager.jobs.values()):
-                raise ValueError("课程仍在处理，请等待任务结束后再修改插件")
+                raise InvalidRequest("课程仍在处理，请等待任务结束后再修改插件")
         yield
     finally:
         _operation_lock.release()
@@ -110,7 +111,7 @@ def _mutation(manager, user: User) -> Iterator[None]:
 def _source(source: str, kind: str) -> str:
     source = source.strip()
     if not source:
-        raise ValueError("请填写插件来源")
+        raise InvalidRequest("请填写插件来源")
     if kind == "github":
         address = urlparse(source.removeprefix("git+"))
         parts = address.path.strip("/").split("/")
@@ -123,23 +124,23 @@ def _source(source: str, kind: str) -> str:
             or any(not re.fullmatch(r"[A-Za-z0-9_.-]+", part) or part in (".", "..") for part in parts[:2])
             or (len(parts) == 4 and parts[2] != "tree")
         ):
-            raise ValueError("请填写 GitHub 仓库的 HTTPS 链接，可包含 /tree/分支或版本")
+            raise InvalidRequest("请填写 GitHub 仓库的 HTTPS 链接，可包含 /tree/分支或版本")
         repository = parts[1].removesuffix(".git")
         revision = ""
         if len(parts) == 4:
             reference = unquote(parts[3])
             if not re.fullmatch(r"[A-Za-z0-9_.-]+", reference):
-                raise ValueError("GitHub 分支或版本格式无效")
+                raise InvalidRequest("GitHub 分支或版本格式无效")
             revision = f"@{reference}"
         return f"git+https://github.com/{parts[0]}/{repository}.git{revision}"
     if kind != "local":
-        raise ValueError("安装来源必须是 github 或 local")
+        raise InvalidRequest("安装来源必须是 github 或 local")
     path = Path(source).expanduser().resolve()
     if path.is_dir() and any((path / name).is_file() for name in ("pyproject.toml", "setup.py")):
         return str(path)
     if path.is_file() and path.name.lower().endswith(ARCHIVE_SUFFIXES):
         return str(path)
-    raise ValueError("请选择插件项目目录，或 .whl、.zip、.tar.gz 安装包")
+    raise InvalidRequest("请选择插件项目目录，或 .whl、.zip、.tar.gz 安装包")
 
 
 def _run_package(arguments: list[str], cache_dir: Path) -> None:
@@ -151,7 +152,7 @@ def _run_package(arguments: list[str], cache_dir: Path) -> None:
         if arguments[0] == "uninstall":
             command.append("-y")
     else:
-        raise ValueError("当前环境找不到 uv 或 pip，请先安装 uv 后重试")
+        raise InvalidRequest("当前环境找不到 uv 或 pip，请先安装 uv 后重试")
     try:
         result = subprocess.run(
             command,
@@ -173,12 +174,12 @@ def _run_package(arguments: list[str], cache_dir: Path) -> None:
             check=False,
         )
     except subprocess.TimeoutExpired as exc:
-        raise ValueError("插件操作超时，请检查网络或安装来源后重试") from exc
+        raise InvalidRequest("插件操作超时，请检查网络或安装来源后重试") from exc
     except OSError as exc:
-        raise ValueError(f"无法启动插件安装工具：{exc}") from exc
+        raise InvalidRequest(f"无法启动插件安装工具：{exc}") from exc
     if result.returncode:
         detail = (result.stderr or result.stdout or "安装工具未返回错误说明").strip()[-3000:]
-        raise ValueError(f"插件操作失败：{detail}")
+        raise InvalidRequest(f"插件操作失败：{detail}")
 
 
 def install_plugin(manager, source: str, kind: str, user: User = LOCAL_USER) -> dict:
@@ -191,7 +192,7 @@ def install_plugin(manager, source: str, kind: str, user: User = LOCAL_USER) -> 
             _run_package(["install", "--no-deps", "--target", str(staged), target], root / "cache")
             distributions = _distributions(staged)
             if len(distributions) != 1 or _normalized(distributions[0].name) == "course2md":
-                raise ValueError("安装来源不是有效的 course2md 来源解析插件：缺少 course2md.resolvers 入口点")
+                raise InvalidRequest("安装来源不是有效的 course2md 来源解析插件：缺少 course2md.resolvers 入口点")
             constraint = root / "constraints.txt"
             constraint.write_text(f"course2md=={metadata.version('course2md')}\n", encoding="utf-8")
             _restart_required = True
@@ -207,7 +208,7 @@ def validate_filename(filename: str) -> str:
         or any(ord(character) < 32 for character in filename)
         or not filename.lower().endswith(ARCHIVE_SUFFIXES)
     ):
-        raise ValueError("请选择 .whl、.zip 或 .tar.gz 插件安装包")
+        raise InvalidRequest("请选择 .whl、.zip 或 .tar.gz 插件安装包")
     return filename
 
 
@@ -215,7 +216,7 @@ def import_plugin(manager, filename: str, content: bytes, user: User = LOCAL_USE
     check_access(manager, user)
     filename = validate_filename(filename)
     if not content or len(content) > MAX_UPLOAD_BYTES:
-        raise ValueError("插件安装包不能为空，且不能超过 32 MB")
+        raise InvalidRequest("插件安装包不能为空，且不能超过 32 MB")
     with tempfile.TemporaryDirectory(prefix="course2md-upload-") as temporary:
         path = Path(temporary) / filename
         path.write_bytes(content)

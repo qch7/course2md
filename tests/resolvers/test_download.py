@@ -98,3 +98,26 @@ def test_oversized_resume_chunk_preserves_original_partial_file(tmp_path):
         download(MediaRef("https://example.invalid/video", "video.mp4"), target, session=session)
     assert part.read_bytes() == b"ABC"
     assert not target.exists()
+
+
+def test_tls_verification_is_on_unless_explicitly_disabled(monkeypatch):
+    from course2md.resolvers.base import tls_verify
+
+    monkeypatch.delenv("COURSE2MD_INSECURE_TLS", raising=False)
+    assert tls_verify()
+    monkeypatch.setenv("COURSE2MD_INSECURE_TLS", "1")
+    assert not tls_verify()
+
+
+def test_download_reports_certificate_failures(tmp_path):
+    import requests
+
+    from course2md.resolvers.base import MediaRef, ResolverError, download
+
+    class Session:
+        def get(self, *args, **kwargs):
+            assert kwargs["verify"] is True
+            raise requests.exceptions.SSLError("bad certificate")
+
+    with pytest.raises(ResolverError, match="COURSE2MD_INSECURE_TLS"):
+        download(MediaRef("https://cdn.example/v.mp4", "v.mp4"), tmp_path / "v.mp4", session=Session())

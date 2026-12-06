@@ -80,9 +80,6 @@ class BaseStage(Generic[In, Out]):
     name             稳定标识，写入任务队列与缓存键，改名会使旧缓存失效
     label            面向用户的中文名
     cache_options    输出依赖的任务选项；None 表示全部选项。其余选项变化时可复用旧输出
-    anchors_node     执行它的节点成为本任务的“媒体节点”（持有原视频）
-    pinned_to_anchor 必须在媒体节点上运行（需要读取原视频）；节点离线时按
-                     :meth:`fallback_requires` 交给其它节点
     hub_only         轻量的落盘/物化阶段，由 Hub 直接在本机输出目录执行，不经节点队列领取
     needs_media      要读取原视频（转写、抽帧）。输入里出现视频路径不代表要用它（转写结果里就带着），
                      只有声明了这一项的阶段，节点才会把视频取到本机
@@ -94,8 +91,6 @@ class BaseStage(Generic[In, Out]):
     name: ClassVar[str]
     label: ClassVar[str] = ""
     cache_options: ClassVar[tuple[str, ...] | None] = None
-    anchors_node: ClassVar[bool] = False
-    pinned_to_anchor: ClassVar[bool] = False
     hub_only: ClassVar[bool] = False
     needs_media: ClassVar[bool] = False
     produces_media: ClassVar[bool] = False
@@ -113,11 +108,6 @@ class BaseStage(Generic[In, Out]):
     def requires(cls, options: JobOptions, inputs: In | None = None) -> list[str]:
         """执行所需的节点能力，见 :mod:`course2md.worker.capabilities`。"""
         return []
-
-    @classmethod
-    def fallback_requires(cls, options: JobOptions) -> list[str]:
-        """媒体节点不可用时，其它节点执行本阶段所需的能力（仅 pinned_to_anchor 阶段使用）。"""
-        return cls.requires(options)
 
     @classmethod
     def model(cls, options: JobOptions) -> str:
