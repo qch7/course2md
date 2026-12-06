@@ -82,6 +82,21 @@
 
 - 数据在 `db-data`（数据库）与 `hub-data`（笔记、截图与产物）两个卷中，定期备份这两个卷以及 `.env`。
 - 升级：`git pull && docker compose build && docker compose up -d`，数据库结构在 Hub 启动时自动迁移。
+  先升级 Hub，再更新各节点（服务器上的 GPU 节点随 `docker compose --profile gpu build` 一起重建）；版本不匹配的节点领不到任务，见[计算节点的协议版本](workers.md#协议版本)。
+- 升级到课次目录换布局的版本（笔记放顶层、转写稿在 `transcripts/`）时，已有课次要迁移一次，否则读不到旧课次的笔记与转写稿。
+  先备份数据库与 `hub-data` 卷（脚本会搬动其中的文件）：`docker compose exec db pg_dump -U course2md course2md > backup.sql`。
+  等没有排队或运行中的任务后停止 Hub，在新镜像里运行脚本；脚本不在镜像里，需要把 `scripts/` 挂进去，
+  并且必须在容器内运行（库里记的是 `/data/...` 这样的容器内路径，课次记录的加解密也要用容器里的 `COURSE2MD_SECRET_KEY`）：
+
+  ```bash
+  cd deploy
+  docker compose stop hub
+  docker compose run --rm -v "$PWD/../scripts:/app/scripts:ro" hub python scripts/migrate_course_layout.py           # 演练
+  docker compose run --rm -v "$PWD/../scripts:/app/scripts:ro" hub python scripts/migrate_course_layout.py --apply   # 执行
+  docker compose up -d
+  ```
+
+  脚本的行为与回退方式见[工作原理](how-it-works.md#升级迁移旧布局的课次)。PostgreSQL 不会被脚本自动备份。
 - 前端在镜像构建时由 `deploy/Dockerfile` 的 `web` 阶段（Node 22 + pnpm）自动构建，部署机不需要安装 Node，
   也不必手动上传 `web_dist`；构建上下文里本地已有的 `src/course2md/web_dist` 会被 `.dockerignore` 排除，不会混进镜像。
 
