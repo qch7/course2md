@@ -159,3 +159,36 @@ def test_home_dir_defaults_to_cwd_and_anchors_relative_paths_when_set(tmp_path, 
     elsewhere = tmp_path / "elsewhere"
     monkeypatch.setenv("COURSE2MD_OUT_DIR", str(elsewhere))
     assert default_out_dir() == str(elsewhere)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"), [("off", False), ("False", False), ("NO", False), (" 0 ", False), ("On", True), ("", True)]
+)
+def test_switches_accept_every_spelling_the_validator_accepts(monkeypatch, raw, expected):
+    """校验认可 on/off 与大写，读取处也必须认：之前 COURSE2MD_DETAIL=off 通过校验却关不掉。"""
+    from course2md.config.schema import BY_ENV, validate_value
+
+    monkeypatch.setenv("COURSE2MD_DETAIL", raw)
+    assert validate_value(BY_ENV["COURSE2MD_DETAIL"], raw) is None
+    assert config.default_detail() is expected
+
+
+def test_insecure_tls_needs_an_explicit_true_value(monkeypatch):
+    from course2md.resolvers.base import tls_verify
+
+    for raw, verify in (("ON", False), ("off", True), ("maybe", True), ("", True)):
+        monkeypatch.setenv("COURSE2MD_INSECURE_TLS", raw)
+        assert tls_verify() is verify
+
+
+def test_env_file_saved_with_a_bom_still_sets_its_first_variable(tmp_path, monkeypatch):
+    """Windows 记事本保存的 .env 带 BOM：第一行的变量名不能变成 \ufeffCOURSE2MD_...。"""
+    env_file = tmp_path / ".env"
+    env_file.write_text("COURSE2MD_TEST_FIRST=1" + chr(10) + "COURSE2MD_TEST_SECOND=2" + chr(10), encoding="utf-8-sig")
+    monkeypatch.delenv("COURSE2MD_TEST_FIRST", raising=False)
+    monkeypatch.delenv("COURSE2MD_TEST_SECOND", raising=False)
+    config.load_env_file(env_file)
+    assert config.env("COURSE2MD_TEST_FIRST") == "1"
+    assert config.env("COURSE2MD_TEST_SECOND") == "2"
+    monkeypatch.delenv("COURSE2MD_TEST_FIRST")
+    monkeypatch.delenv("COURSE2MD_TEST_SECOND")

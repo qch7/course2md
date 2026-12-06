@@ -101,6 +101,18 @@ def test_frame_selector_survives_queue_serialization_and_changes_cache_keys(tmp_
     assert requires_for("organize", options, OrganizeInput(transcript, [])) == ["llm-api", PROTOCOL_CAPABILITY]
 
 
+def test_options_from_a_newer_hub_ignore_unknown_nested_fields(tmp_path):
+    """Hub 给嵌套配置加了字段而节点还是旧版本：忽略新字段照常执行，而不是每个任务都 TypeError。"""
+    from course2md.stages.codec import options_from_dict, options_to_dict
+
+    payload = options_to_dict(JobOptions("local", tmp_path))
+    for section in ("asr", "llm", "agent"):
+        payload[section]["added_in_a_later_version"] = 1
+    payload["also_new"] = True
+    options = options_from_dict(payload)
+    assert options.asr == JobOptions("local", tmp_path).asr
+
+
 def test_select_primary_prefers_marked_then_view_one():
     def item(stem, view, primary=False, text="讲话。"):
         media = MediaFile(path=Path(f"{stem}.mp4"), name=stem, view=view, primary=primary)

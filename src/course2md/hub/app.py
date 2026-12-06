@@ -125,7 +125,8 @@ def create_app(
     @app.exception_handler(Exception)
     async def _unexpected(_request: Request, exc: Exception) -> JSONResponse:
         traceback.print_exception(exc)
-        return _error(str(exc) or exc.__class__.__name__, 500)
+        # 程序缺陷的原始消息可能带着路径、SQL 或配置值，只写进服务端日志，不回给客户端
+        return _error("服务器内部错误，详情见 Hub 日志", 500)
 
     def _file(root_dir: Path, name: str, cache: bool = False) -> Response:
         root = Path(root_dir).resolve()

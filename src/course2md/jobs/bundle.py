@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -437,13 +438,14 @@ def _match_course(
             cand_source = str(candidate.get("source") or "")
             cand_public = public_source(cand_source) if cand_source else ""
             if incoming_source and cand_public == incoming_source and str(candidate.get("title") or "") == title:
-                return dict(candidate)
+                return copy.deepcopy(dict(candidate))
         for candidate in owned:
             if (
                 str(candidate.get("title") or "") == title
                 and Path(str(candidate.get("out_dir") or "")).resolve() == root
             ):
-                return dict(candidate)
+                # 深拷贝：导入过程中会改课次列表里的条目，浅拷贝等于在锁外改线上记录，导入失败也撤不回
+                return copy.deepcopy(dict(candidate))
 
         base_id = hashlib.sha256(f"{owner}\n{root}\nimported:{title}".encode()).hexdigest()[:20]
         course_id = base_id
@@ -564,8 +566,11 @@ def _extract_member(
     return rel
 
 
-def _install_staged(staging: Path, target_dir: Path, *, replace_existing: bool) -> None:
-    """把暂存目录换到目标位置；覆盖时先留备份，换入失败则还原，成功后删除备份。"""
+def _install_staged(staging: Path, target_dir: Path, *, replace_existing: bool) -> Path | None:
+    """把暂存目录换到目标位置；覆盖时先留备份，换入失败则还原。
+
+    返回被换下来的旧目录，由调用方在释放锁之后删除：里面可能有几百 MB 的视频，删起来不快。
+    """
     backup: Path | None = None
     try:
         if target_dir.exists():
@@ -574,8 +579,7 @@ def _install_staged(staging: Path, target_dir: Path, *, replace_existing: bool) 
             backup = target_dir.with_name(f".c2m-backup-{uuid.uuid4().hex[:8]}")
             _rename_dir(target_dir, backup)
         _rename_dir(staging, target_dir)
-        if backup is not None:
-            shutil.rmtree(backup, ignore_errors=True)
+        return backup
     except BaseException:
         if backup is not None and backup.exists() and not target_dir.exists():
             try:
@@ -585,15 +589,14 @@ def _install_staged(staging: Path, target_dir: Path, *, replace_existing: bool) 
         raise
 
 
-def _extract_job_files(
+def _stage_job_files(
     archive: zipfile.ZipFile,
     key: str,
     file_records: list[dict[str, Any]],
     target_dir: Path,
     budget: list[int],
-    *,
-    replace_existing: bool,
-) -> None:
+) -> Path:
+    """把课次文件校验后解到目标目录旁的暂存目录并返回它；换入目标位置由调用方在锁内完成。"""
     prefix = f"jobs/{key}/files/"
     expected_hashes = {
         str(item["rel"]): str(item.get("sha256") or "")
@@ -613,7 +616,7 @@ def _extract_job_files(
         missing = set(expected_hashes) - seen_rels
         if missing:
             raise ValueError(f"产物包缺少清单声明的文件：{sorted(missing)[0]}")
-        _install_staged(staging, target_dir, replace_existing=replace_existing)
+        return staging
     except BaseException:
         if staging.exists():
             shutil.rmtree(staging, ignore_errors=True)
@@ -952,6 +955,63 @@ def _import_versions(
         ctx.manager.record_version(job, f"从{ctx.origin_label}导入")
 
 
+def _undo_install(staging: Path, target_dir: Path, replaced: Path | None) -> None:
+    try:
+        _rename_dir(target_dir, staging)  # 换回暂存位置，由调用方清理
+        if replaced is not None:
+            _rename_dir(replaced, target_dir)
+    except OSError:  # 尽力还原；原始错误由调用方抛出
+        pass
+
+
+def _busy(job: Job) -> bool:
+    with job.locked():
+        return job.status in ACTIVE_STATUSES or bool(job.pending_messages)
+
+
+def _install_entry(
+    ctx: _ImportContext,
+    entry: dict[str, Any],
+    target: _ImportTarget,
+    staging: Path,
+    *,
+    title: str,
+    job_course: str,
+    session_id: str,
+) -> tuple[Job | None, JobResult | None]:
+    """在管理器锁内把暂存目录换到目标位置并登记任务；要覆盖的课次此时已在运行则返回 (None, None)。
+
+    解压可能要几十秒，期间不能持锁；而「目标课次没在运行」必须和换目录、替换任务记录在同一把锁里确认，
+    否则这期间被重新运行的课次，输出目录会被整个换掉。
+    """
+    existing = target.existing
+    with ctx.manager.locked():
+        if target.overwrite and existing is not None and _busy(existing):
+            return None, None
+        replaced = _install_staged(staging, target.target_dir, replace_existing=target.overwrite)
+        try:
+            job_id = existing.id if (target.overwrite and existing is not None) else uuid.uuid4().hex[:12]
+            job, result = _job_from_entry(
+                ctx,
+                entry,
+                job_id=job_id,
+                target_dir=target.target_dir,
+                title=title,
+                job_course=job_course,
+                session_id=session_id,
+            )
+            job.files = collect_files(result)
+            job.log(f"已从{ctx.origin_label}导入")
+            ctx.manager.save_job(job, replace_existing=True)
+            ctx.manager.jobs[job.id] = job
+        except BaseException:
+            _undo_install(staging, target.target_dir, replaced)  # 记录没存上：目录也换回去
+            raise
+    if replaced is not None:
+        shutil.rmtree(replaced, ignore_errors=True)
+    return job, result
+
+
 def _import_entry(ctx: _ImportContext, entry: Any) -> None:
     """导入清单中的一个课次，结果记入 ``ctx.report``。"""
     if not isinstance(entry, dict) or not entry.get("key"):
@@ -967,32 +1027,22 @@ def _import_entry(ctx: _ImportContext, entry: Any) -> None:
         return
 
     stage_items = _read_stage_cache(ctx.archive, key, entry.get("stage_cache"), ctx.names, ctx.budget)
-    _extract_job_files(
-        ctx.archive,
-        key,
-        list(entry.get("files") or []),
-        target.target_dir,
-        ctx.budget,
-        replace_existing=target.overwrite,
-    )
-
-    existing = target.existing
-    job_id = existing.id if (target.overwrite and existing is not None) else uuid.uuid4().hex[:12]
-    job, result = _job_from_entry(
-        ctx,
-        entry,
-        job_id=job_id,
-        target_dir=target.target_dir,
-        title=title,
-        job_course=job_course,
-        session_id="" if (ctx.conflict == "copy" and target.is_conflict) else session_id,
-    )
-    job.files = collect_files(result)
-    job.log(f"已从{ctx.origin_label}导入")
-
-    with ctx.manager.locked():
-        ctx.manager.save_job(job, replace_existing=True)
-        ctx.manager.jobs[job.id] = job
+    staging = _stage_job_files(ctx.archive, key, list(entry.get("files") or []), target.target_dir, ctx.budget)
+    try:
+        job, result = _install_entry(
+            ctx,
+            entry,
+            target,
+            staging,
+            title=title,
+            job_course=job_course,
+            session_id="" if (ctx.conflict == "copy" and target.is_conflict) else session_id,
+        )
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    if job is None or result is None:
+        ctx.report.skipped.append({"title": title, "session_id": session_id, "reason": "目标课次正在处理中，无法覆盖"})
+        return
 
     if stage_items:
         _, cache_warnings = restore_stage_cache(ctx.manager, job, stage_items, replace=target.overwrite)
@@ -1061,10 +1111,16 @@ def import_bundle(
             budget=budget,
             course=course,
         )
-        for entry in raw_jobs:
-            _import_entry(ctx, entry)
-
         report = ctx.report
+        try:
+            for entry in raw_jobs:
+                _import_entry(ctx, entry)
+        except BaseException:
+            # 后面的课次失败时，前面已经落地的课次照样保留，课程记录也要存下来，
+            # 否则它们指向一个不存在的 course_id，成了列表里看不到的孤儿任务
+            if report.imported or report.overwritten:
+                _save_imported_course(manager, course, existed_before, report)
+            raise
         return {
             "course": _save_imported_course(manager, course, existed_before, report),
             "imported": report.imported,

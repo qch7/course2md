@@ -26,6 +26,7 @@ from ..core.queue import ClaimedTask
 from ..util.jsonfile import read_json_object, write_json_private
 from .capabilities import detect_capabilities
 from .client import AuthError, HttpTransport, HubError, ProtocolMismatch, RemoteWorker
+from .runner import MAINTENANCE_INTERVAL
 
 BACKOFF_SECONDS = (2.0, 5.0, 15.0, 30.0)
 HEARTBEAT_INTERVAL = 20.0
@@ -194,6 +195,7 @@ class _HubLinkSession:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._worker: RemoteWorker | None = None
+        self._last_maintenance = 0.0  # 连上后先清理一次
 
         self.status: str = "disconnected"
         self.worker_id: str = ""
@@ -366,7 +368,8 @@ class _HubLinkSession:
         self._log(f"已连接 {self.config.hub_url}（节点 {worker.worker_id}）")
 
     def _poll_once(self, worker: RemoteWorker, last_touch: float) -> tuple[float, bool]:
-        """发送到期的心跳并尝试执行一个任务，返回 (最近心跳时间, 是否执行了任务)。"""
+        """发送到期的心跳、做到期的维护并尝试执行一个任务，返回 (最近心跳时间, 是否执行了任务)。"""
+        self._maintain(worker)
         if time.monotonic() - last_touch >= HEARTBEAT_INTERVAL:
             worker.transport.touch_worker(worker.worker_id)
             last_touch = time.monotonic()
@@ -377,6 +380,20 @@ class _HubLinkSession:
                 self.last_heartbeat = time.time()
             return last_touch, True
         return last_touch, False
+
+    def _maintain(self, worker: RemoteWorker) -> None:
+        """按 ``WorkerRunner.run_forever`` 的节奏做空闲维护。
+
+        这个循环是 run_forever 的另一份实现，之前漏了维护：网页里连出的外部 Hub 从不回收节点上缓存的视频。
+        """
+        now = time.monotonic()
+        if self._last_maintenance and now - self._last_maintenance < MAINTENANCE_INTERVAL:
+            return
+        self._last_maintenance = now
+        try:
+            worker.on_maintenance()
+        except OSError as exc:  # 清理失败（文件被占用等）不影响领取任务，下次再试
+            self._log(f"清理节点缓存失败：{exc}")
 
     def _serve(self, worker: RemoteWorker, backoff_idx: int) -> tuple[bool, int]:
         """已注册节点的领取循环。返回 (是否需要重连, 退避档位)；鉴权失效或被停止时不重连。"""

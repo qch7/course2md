@@ -108,5 +108,6 @@ class ChatClient:
                 last_error = f"HTTP {resp.status_code}：{resp.text[:200]}"
                 if resp.status_code not in (408, 409, 429, 500, 502, 503, 504):
                     raise LlmError(last_error)
-            time.sleep(min(2**attempt, 8))
+            if attempt < self.cfg.retries:
+                time.sleep(min(2**attempt, 8))
         raise LlmError(f"重试 {self.cfg.retries} 次仍失败：{last_error}")

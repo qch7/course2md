@@ -209,3 +209,16 @@ def test_delete_worker_protects_builtin_node(queue):
     queue.register_worker("builtin", "内置节点", {"hub"})
     assert not queue.delete_worker("builtin")
     assert queue.workers()[0]["id"] == "builtin"
+
+
+def test_releasing_a_lease_does_not_count_as_a_failed_attempt(queue):
+    """节点正常停机归还任务不是失联：重启几次之后，一次租约过期也不能让任务失败。"""
+    task_id = queue.enqueue("job", "media", {}, max_attempts=2)
+    for _ in range(3):  # 重启三次节点
+        assert queue.claim("worker", set()) is not None
+        queue.release(task_id, "worker")
+    assert queue.get(task_id)["attempts"] == 0
+    queue.claim("worker", set(), lease_seconds=0.01)
+    time.sleep(0.05)
+    queue.reap()
+    assert queue.get(task_id)["status"] == "pending"

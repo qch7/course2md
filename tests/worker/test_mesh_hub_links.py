@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from course2md.core.accounts import Accounts
+from course2md.core.queue import NODE_PROTOCOL
 from course2md.hub.app import create_app
 from course2md.jobs import manager as server
 from course2md.worker.client import AuthError, HttpTransport, RemoteWorker
@@ -259,3 +260,31 @@ def test_server_mode_restricts_hub_links_to_admins(tmp_path, monkeypatch):
         assert admin.delete(f"/api/v1/hub-links/{link['id']}").status_code == 200
     finally:
         manager.close()
+
+
+def test_hub_links_prune_the_node_cache_like_the_standalone_worker(tmp_path):
+    """网页里连出的外部 Hub 也要做空闲维护，否则节点上缓存的视频永远不会回收。"""
+    maintained = threading.Event()
+
+    class IdleTransport(HttpTransport):
+        def register_worker(self, worker_id, name, capabilities, kind="remote", version=""):
+            self.worker_id, self.hub_protocol = worker_id, NODE_PROTOCOL
+
+        def touch_worker(self, worker_id): ...
+        def leave(self, worker_id): ...
+        def claim(self, worker_id, capabilities, lease_seconds=60.0):
+            return None
+
+    class Node(RemoteWorker):
+        def on_maintenance(self):
+            maintained.set()
+
+    def factory(cfg, caps, work_dir, resources, exec_lock, on_start, on_end):
+        return Node(IdleTransport(cfg.hub_url, cfg.token), caps, work_dir, name=cfg.name, exec_lock=exec_lock)
+
+    mgr = HubLinkManager(tmp_path / "hub-links.json", worker_factory=factory)
+    try:
+        mgr.add_link("https://hub.example.com", "c2m_token1234567890")
+        assert maintained.wait(5)
+    finally:
+        mgr.close()

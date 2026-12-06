@@ -508,7 +508,11 @@ class TaskQueue:
             return bool(row.cancel_requested)
 
     def release(self, task_id: str, worker_id: str) -> None:
-        """正常停机时归还租约，下次启动可继续；用户取消仍优先。"""
+        """正常停机时归还租约，下次启动可继续；用户取消仍优先。
+
+        归还不算一次失败尝试：领取时加的次数退回去。否则几次正常重启节点之后，
+        再有一次租约过期，任务就会以「执行节点多次失联」失败。
+        """
         with self.db.session() as session:
             session.execute(
                 update(TaskRow)
@@ -516,8 +520,15 @@ class TaskQueue:
                     TaskRow.id == task_id,
                     TaskRow.worker_id == worker_id,
                     TaskRow.status == "leased",
+                    TaskRow.attempts > 0,
                 )
-                .values(status="pending", worker_id=None, lease_until=None, updated_at=_now())
+                .values(
+                    status="pending",
+                    worker_id=None,
+                    lease_until=None,
+                    attempts=TaskRow.attempts - 1,
+                    updated_at=_now(),
+                )
             )
             session.execute(
                 update(TaskRow)

@@ -882,3 +882,77 @@ def test_chunked_push_refuses_redirects(tmp_path: Path, step: str) -> None:
     with pytest.raises(TransferError, match="重定向"):
         client._push_bundle_chunked(bundle, bundle.stat().st_size, "skip")
     assert sent and all(allow is False for _method, _url, allow in sent)
+
+
+def _two_session_bundle(tmp_path: Path) -> Path:
+    src_root = tmp_path / "src"
+    src_mgr = JobManager(src_root / ".course2md" / "workspace.sqlite3", builtin_worker=False)
+    try:
+        course, first = _seed_completed_job(src_mgr, src_root, session_id="s1", folder_name="2026-09-10 08-00")
+        _, second = _seed_completed_job(src_mgr, src_root, session_id="s2", folder_name="2026-09-17 08-00")
+        bundle = tmp_path / "two.c2m.zip"
+        export_bundle(src_mgr, [first, second], bundle, course=course)
+        return bundle
+    finally:
+        src_mgr.close()
+
+
+def test_sessions_imported_before_a_failure_keep_their_course(tmp_path: Path, monkeypatch) -> None:
+    """第二个课次导入失败时，第一个已落地的课次要有课程记录，而不是指向不存在的 course_id。"""
+    from course2md.jobs import bundle as bundle_module
+
+    bundle = _two_session_bundle(tmp_path)
+    dst_root = tmp_path / "dst"
+    mgr = JobManager(dst_root / ".course2md" / "workspace.sqlite3", builtin_worker=False)
+    real, calls = bundle_module._stage_job_files, []
+
+    def fail_second(*args, **kwargs):
+        calls.append(args[1])
+        if len(calls) == 2:
+            raise ValueError("产物包文件校验失败（内容可能已损坏）")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(bundle_module, "_stage_job_files", fail_second)
+    try:
+        with pytest.raises(ValueError, match="校验失败"):
+            import_bundle(mgr, bundle, owner="local", root=dst_root)
+        (job,) = mgr.jobs.values()
+        assert job.course_id in mgr.courses
+        assert [item["id"] for item in mgr.courses[job.course_id]["sessions"]] == ["s1"]
+        assert mgr.store.load_courses()  # 也已入库
+    finally:
+        mgr.close()
+
+
+def test_overwrite_skips_a_session_that_started_running_during_extraction(tmp_path: Path, monkeypatch) -> None:
+    """解压期间目标课次被重新运行：不能把它的输出目录整个换掉。"""
+    from course2md.jobs import bundle as bundle_module
+
+    src_root, dst_root = tmp_path / "src", tmp_path / "dst"
+    src_mgr = JobManager(src_root / ".course2md" / "workspace.sqlite3", builtin_worker=False)
+    mgr = JobManager(dst_root / ".course2md" / "workspace.sqlite3", builtin_worker=False)
+    try:
+        course, job = _seed_completed_job(src_mgr, src_root)
+        bundle = tmp_path / "one.c2m.zip"
+        export_bundle(src_mgr, [job], bundle, course=course)
+        first = import_bundle(mgr, bundle, owner="local", root=dst_root)
+        existing = mgr.get(first["imported"][0]["id"])
+        assert existing is not None
+        marker = existing.out_dir / "running.txt"
+        real = bundle_module._stage_job_files
+
+        def start_running(*args, **kwargs):
+            staging = real(*args, **kwargs)
+            existing.status = "running"  # 解压期间用户点了重新运行
+            marker.write_text("运行中写出的文件", encoding="utf-8")
+            return staging
+
+        monkeypatch.setattr(bundle_module, "_stage_job_files", start_running)
+        result = import_bundle(mgr, bundle, owner="local", root=dst_root, conflict="overwrite")
+        assert result["overwritten"] == []
+        assert "正在处理中" in result["skipped"][0]["reason"]
+        assert marker.is_file()
+        assert not list(existing.out_dir.parent.glob(".c2m-import-*"))  # 暂存目录已清理
+    finally:
+        src_mgr.close()
+        mgr.close()

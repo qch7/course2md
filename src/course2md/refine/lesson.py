@@ -283,6 +283,16 @@ def _render(title: str, lesson: Lesson, figures: dict[str, Frame], evidence: lis
     )
 
 
+def _cancel_check(cancel: threading.Event | None) -> Callable[[], None]:
+    """把取消事件包成检查函数；取消时抛 AgentError，执行器据取消标志把它记为“已取消”而不是失败。"""
+
+    def check_cancel() -> None:
+        if cancel and cancel.is_set():
+            raise AgentError("任务已取消")
+
+    return check_cancel
+
+
 def _select_figures(
     frames: list[Frame] | None,
     workspace: Path,
@@ -294,10 +304,7 @@ def _select_figures(
     images = sorted(frames or [], key=lambda frame: frame.ts)
     from ..frames.selection import select_frames
 
-    def check_cancel() -> None:
-        if cancel and cancel.is_set():
-            raise AgentError("任务已取消")
-
+    check_cancel = _cancel_check(cancel)
     images, selection_report = select_frames(
         images, lambda fraction, message: progress(fraction * 0.05, message), check_cancel, selector_name=frame_selector
     )
@@ -314,6 +321,7 @@ def _extract_body(
     workspace: Path,
     progress: Progress,
     client: ChatClient | None,
+    cancel: threading.Event | None = None,
 ) -> tuple[str, int, ChatClient | None]:
     """较长转写先分段提炼证据，返回正文、额外的模型调用次数与（可能新建的）客户端。"""
     body = "\n".join(f"[{hhmmss(item.start)}] {item.text}" for item in segments)
@@ -322,7 +330,7 @@ def _extract_body(
     chunks = build_chunks(merge_paragraphs(segments), cfg.chunk_chars)
     progress(0.05, f"较长课程先提取 {len(chunks)} 段例题与原话证据")
     client = client or ChatClient(cfg)
-    extracted = summarize_chunks(chunks, title, client, progress)
+    extracted = summarize_chunks(chunks, title, client, progress, _cancel_check(cancel))
     body = "\n\n".join(extracted)
     (workspace / "extracted-evidence.md").write_text(body, encoding="utf-8")
     return body, len(chunks), client
@@ -444,7 +452,7 @@ def build_note_pair(
     workspace.mkdir(parents=True, exist_ok=True)
     images, figures = _select_figures(frames, workspace, progress, cancel, frame_selector)
     evidence = collect_evidence(segments)
-    body, extra_calls, client = _extract_body(segments, title, cfg, workspace, progress, client)
+    body, extra_calls, client = _extract_body(segments, title, cfg, workspace, progress, client, cancel)
     model_calls = 1 + extra_calls
     schema_path = _write_context(workspace, title, meta, segments, figures)
     readings, reading_calls = read_visuals(

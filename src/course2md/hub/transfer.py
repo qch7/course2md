@@ -17,8 +17,6 @@ from urllib.parse import quote, urlparse
 
 import requests
 
-from ..config import env
-from ..config.schema import TRUE_WORDS
 from ..core.crypto import FieldCipher
 from ..errors import Course2mdError
 from ..jobs.bundle import CONFLICT_MODES, MAX_BUNDLE_BYTES
@@ -26,6 +24,7 @@ from ..jobs.job import ACTIVE_STATUSES
 from ..resolvers.base import TLS_HINT, tls_verify
 from ..storage import file_digest
 from ..util.chunked_upload import ChunkedUploadStalled, ChunkedUploadUnsupported, upload_in_chunks
+from ..util.flags import env_flag
 from ..util.jsonfile import read_json_object, write_json_private
 from ..worker.link import normalize_hub_url, token_hint
 
@@ -108,7 +107,7 @@ def _check_server_mode_target(hub_url: str, *, is_admin: bool) -> None:
     """服务器形态下的 SSRF 检查：字面 IP 直接校验，域名则校验其全部解析结果。"""
     parsed = urlparse(hub_url)
     host = (parsed.hostname or "").strip()
-    allow_private = is_admin or env("COURSE2MD_ALLOW_PRIVATE_TRANSFER").strip().lower() in TRUE_WORDS
+    allow_private = is_admin or env_flag("COURSE2MD_ALLOW_PRIVATE_TRANSFER", False)
     try:
         literal_ip = ipaddress.ip_address(host)
     except ValueError:

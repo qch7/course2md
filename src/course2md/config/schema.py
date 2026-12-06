@@ -14,6 +14,8 @@ from typing import Any, Literal
 
 from pydantic import TypeAdapter, ValidationError
 
+from ..util.flags import FALSE_WORDS, TRUE_WORDS
+
 Kind = Literal["str", "int", "float", "bool", "list", "path", "url", "secret"]
 
 
@@ -318,8 +320,6 @@ SETTINGS: tuple[Setting, ...] = (
 )
 
 BY_ENV: dict[str, Setting] = {item.env: item for item in SETTINGS}
-TRUE_WORDS = ("1", "true", "yes", "on")
-FALSE_WORDS = ("0", "false", "no", "off", "")
 
 _ADAPTERS: dict[str, TypeAdapter] = {
     "int": TypeAdapter(int),
