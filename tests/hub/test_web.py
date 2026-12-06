@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import http.client
 import json
-import queue
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,19 +19,11 @@ from course2md.jobs.serialization import job_from_record
 from course2md.resolvers import ResolverError
 from live_server import LiveServer
 from resolver_patch import patch_get_resolver
-
-
-def _idle_manager(root):
-    manager = server.JobManager.__new__(server.JobManager)
-    manager.jobs, manager.courses, manager.warnings = {}, {}, []
-    manager._queue = queue.Queue()
-    manager._lock = threading.RLock()
-    manager.store = server.WorkspaceStore(root / ".course2md" / "workspace.sqlite3")
-    return manager
+from server_helpers import run_stages_locally
 
 
 @pytest.fixture
-def web(tmp_path, monkeypatch):
+def web(tmp_path, monkeypatch, idle_manager):
 
     monkeypatch.setattr("course2md.agents.dsh.dsh_prefix", lambda: ["fake-dsh"])
     monkeypatch.setattr("course2md.agents.codex.codex_prefix", lambda: ["fake-codex"])
@@ -44,7 +35,7 @@ def web(tmp_path, monkeypatch):
     (outside / "secret.txt").write_text("outside-output", encoding="utf-8")
     captured = []
     job = server.Job(id="probe", source="local", title="probe", out_dir=output)
-    manager = _idle_manager(output)
+    manager = idle_manager(output)
     manager.jobs[job.id] = job
 
     def submit(job, options):
@@ -280,7 +271,7 @@ def test_output_cursor_survives_buffer_truncation(web):
     assert len(data["logs"]) == 5
 
 
-def test_followup_queue_is_idempotent_and_survives_restart(tmp_path, monkeypatch):
+def test_followup_queue_is_idempotent_and_survives_restart(tmp_path, monkeypatch, idle_manager):
     from course2md.config import LlmConfig
     from course2md.pipeline import JobResult
     from course2md.refine import conversation
@@ -306,7 +297,8 @@ def test_followup_queue_is_idempotent_and_survives_restart(tmp_path, monkeypatch
         result=result,
         revision=1,
     )
-    manager = _idle_manager(root)
+    manager = idle_manager(root)
+    run_stages_locally(monkeypatch)
     manager.send(job, "补充例题", "message-one")
     manager.send(job, "补充例题", "message-one")
     assert manager._queue.qsize() == job.pending_messages == 1
@@ -339,14 +331,14 @@ def test_web_rejects_unavailable_codex_before_enqueuing(web, monkeypatch):
     assert web.captured == []
 
 
-def test_completed_job_exposes_backend_and_organizing_duration(tmp_path, monkeypatch):
+def test_completed_job_exposes_backend_and_organizing_duration(tmp_path, monkeypatch, idle_manager):
     from course2md.pipeline import JobResult
     from course2md.stages.options import JobOptions
 
     job = server.Job(id="timed", source="fixture", title="lecture", out_dir=tmp_path, agent="codex")
     options = JobOptions(source="fixture", out_dir=tmp_path)
     result = JobResult(output_dir=tmp_path, timings={"整理": 4.125})
-    manager = _idle_manager(tmp_path)
+    manager = idle_manager(tmp_path)
     manager._queue = SimpleNamespace(get=Mock(side_effect=[(job, options), StopIteration]))
     monkeypatch.setattr(server, "run_job", lambda *args, **kwargs: result)
     with pytest.raises(StopIteration):
@@ -614,14 +606,14 @@ def test_refresh_failure_keeps_saved_sessions(web, monkeypatch):
     assert len(json.loads(body)["course"]["sessions"]) == 2
 
 
-def test_all_job_states_and_custom_output_survive_restart(tmp_path, monkeypatch):
+def test_all_job_states_and_custom_output_survive_restart(tmp_path, monkeypatch, idle_manager):
     from course2md.config import LlmConfig
     from course2md.pipeline import JobResult
     from course2md.stages.options import JobOptions
 
     root = tmp_path / "workspace"
     monkeypatch.setenv("COURSE2MD_OUT_DIR", str(root))
-    manager = _idle_manager(root)
+    manager = idle_manager(root)
     for state in ("queued", "running", "done", "failed", "cancelled"):
         folder = tmp_path / "custom-output" / state
         folder.mkdir(parents=True)
@@ -767,7 +759,7 @@ def test_malformed_requests_return_client_errors(web):
     assert web.request("POST", "/api/v1/jobs", raw="[1, 2]")[0] == 400
 
 
-def test_failed_followup_keeps_completed_course_usable(tmp_path, monkeypatch):
+def test_failed_followup_keeps_completed_course_usable(tmp_path, monkeypatch, idle_manager):
     from course2md.config import LlmConfig
     from course2md.pipeline import JobResult
     from course2md.refine import conversation
@@ -792,7 +784,8 @@ def test_failed_followup_keeps_completed_course_usable(tmp_path, monkeypatch):
         result=result,
         revision=1,
     )
-    manager = _idle_manager(root)
+    manager = idle_manager(root)
+    run_stages_locally(monkeypatch)
     manager.send(job, "补充例题", "message-one")
 
     def fail(*args, **kwargs):

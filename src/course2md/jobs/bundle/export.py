@@ -294,9 +294,7 @@ def export_bundle(
                 out_dir, job_meta = _job_manifest_entry(job, key)
                 job_meta["files"] = _pack_job_files(archive, key, job, out_dir, totals)
 
-                versions = getattr(manager, "versions", None)
-                if versions is not None:
-                    job_meta["versions"] = _pack_versions(archive, key, versions, job.id)
+                job_meta["versions"] = _pack_versions(archive, key, manager.versions, job.id)
                 if include_cache:
                     job_meta["stage_cache"] = _pack_stage_cache(archive, key, manager, job, totals)
                 job_entries.append(job_meta)

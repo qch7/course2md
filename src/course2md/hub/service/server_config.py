@@ -33,9 +33,7 @@ from .common import has_local_node
 
 def _node_capabilities(manager: JobManager, user: User) -> list[tuple[str, set[str]]]:
     """能为该用户领取任务的在线节点及其能力，供网页列出“整个计算服务”实际能做的事。"""
-    queue = getattr(manager, "queue", None)
-    if queue is None:
-        return []
+    queue = manager.queue
     return [
         (item["name"] or item["id"], set(item["capabilities"]))
         for item in queue.workers()
@@ -104,7 +102,7 @@ def config_payload(manager: JobManager, user: User = LOCAL_USER) -> dict:
         "frame_selectors": [asdict(info) for info in available_selectors()],
         "delete_video": default_delete_video(),
         "delete_node_video": default_delete_node_video(),
-        "startup_warnings": getattr(manager, "warnings", []),
+        "startup_warnings": manager.warnings,
         "formats": ["srt", "vtt", "txt", "md", "json"],
         "devices": ["cuda", "cpu"],
         "agents": agents,

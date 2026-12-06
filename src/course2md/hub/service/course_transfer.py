@@ -64,8 +64,7 @@ def _peer_store(manager: JobManager) -> TransferPeerStore:
 
 
 def _local_origins(manager: JobManager) -> set[str]:
-    links = getattr(manager, "hub_links", None)
-    return links.local_origin_urls() if links is not None else set()
+    return manager.hub_links.local_origin_urls()
 
 
 def _resolve_remote_target(manager: JobManager, body: dict[str, Any], user: User) -> tuple[str, str, str]:

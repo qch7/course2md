@@ -40,10 +40,7 @@ def output_root(manager: JobManager, user: User, requested: str | None) -> Path:
 
 def has_local_node(manager: JobManager) -> bool:
     """是否存在与 Hub 同机且可读取本机文件的在线节点（本地应用或 server --with-node）。"""
-    queue = getattr(manager, "queue", None)
-    if queue is not None:
-        return queue.capable_worker_online(["resolver:local", "hub"])
-    return getattr(manager, "builtin_worker", None) is not None
+    return manager.queue.capable_worker_online(["resolver:local", "hub"])
 
 
 def get_job(manager: JobManager, job_id: str, user: User = LOCAL_USER, include_deleted: bool = False) -> Job:
@@ -72,9 +69,8 @@ def job_file(job: Job, rel: str) -> Path:
 
 def request_cancel(manager: JobManager, job: Job) -> None:
     job.cancel.set()
-    if getattr(manager, "queue", None):
-        for task in manager.queue.tasks_for_job(job.id):
-            manager.queue.cancel(task["id"])
+    for task in manager.queue.tasks_for_job(job.id):
+        manager.queue.cancel(task["id"])
 
 
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp", ".gif")
