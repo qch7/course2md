@@ -44,7 +44,7 @@ def normalize(samples: np.ndarray) -> tuple[np.ndarray, float]:
     peak = float(np.abs(scaled).max())
     if peak > PEAK_CEILING:
         scaled *= PEAK_CEILING / peak
-        gain_db -= 20.0 * float(np.log10(PEAK_CEILING / peak))
+        gain_db += 20.0 * float(np.log10(PEAK_CEILING / peak))
     return scaled, gain_db
 
 
